@@ -32,7 +32,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m app", description="Naukri automation AI agent")
     p.add_argument("--config", help="path to config.yaml (default: $CONFIG_FILE or config/config.yaml)")
     p.add_argument("--profile", action="append", help="profile name(s); repeatable or comma-separated; 'all' = every enabled")
-    p.add_argument("--once", choices=["update", "search", "apply", "all"], help="run one pass and exit")
+    p.add_argument("--once", choices=["update", "search", "apply", "cycle", "all"], help="run one pass and exit")
     p.add_argument("--force", action="store_true", help="with --once: ignore active hours / daily run cap")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="never submit applications")
@@ -74,6 +74,9 @@ async def run(args: argparse.Namespace) -> int:
             data = settings.load_profile_data(p)
             settings.credentials(p)
             print(f"OK profile '{p.name}': {data.name}, {data.total_experience_years} yrs, {len(data.skills)} skills")
+        from app.context import load_context
+        ctx = load_context(settings.context_file, settings.context_max_chars)
+        print(f"OK context: {ctx.path or 'none'} ({len(ctx.full_text)} chars, LLM brief {len(ctx.llm_brief)} chars)")
         print(f"OK config ({settings.app_env}); db={settings.storage.db_path}; llm={settings.llm.provider}")
         return 0
 

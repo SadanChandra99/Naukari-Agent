@@ -35,7 +35,8 @@ class _Base(BaseModel):
 class ScheduleCfg(_Base):
     profile_update_interval_minutes: int = Field(720, ge=1)
     job_search_interval_minutes: int = Field(240, ge=1)
-    job_apply_interval_minutes: int = Field(120, ge=1)
+    job_apply_interval_minutes: int = Field(120, ge=1)  # used by manual/--once apply; the daemon schedules 'cycle'
+    job_cycle_interval_minutes: int = Field(45, ge=1)  # daemon: search -> apply (repeated) every N minutes
     active_hours: list[int] | None = [8, 22]  # [start_hour, end_hour) local time; null = always
     active_days: list[int] = [0, 1, 2, 3, 4, 5, 6]  # Monday=0 .. Sunday=6
     jitter_minutes: int = Field(10, ge=0)  # each run fires at +/- N minutes
@@ -317,6 +318,8 @@ class ProfileData(_Base):
 class Settings(_Base):
     app_env: Literal["local", "cloud"] = "local"
     active_profile: str = ""
+    context_file: str = "CONTEXT.md"  # standing requirements read at startup (brief is fed to the LLM)
+    context_max_chars: int = Field(2500, ge=200)
     profiles: list[ProfileCfg] = []
     schedule: ScheduleCfg = ScheduleCfg()
     search: SearchCfg = SearchCfg()

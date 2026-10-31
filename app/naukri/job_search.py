@@ -223,13 +223,23 @@ def parse_detail(html: str, job: JobPosting) -> JobPosting:
     return job
 
 
+def _minimal_search_url(url: str) -> str:
+    """Same search without the optional filters that can upset Naukri's frontend (sort, jobAge, salary)."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    parts = urlsplit(url)
+    keep = [(k, v) for k, v in parse_qsl(parts.query) if k in ("k", "l", "experience")]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(keep), ""))
+
+
 def build_search_url(keyword: str, location: str, cfg: SearchCfg, data: ProfileData, page_no: int = 1) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", keyword.lower()).strip("-")
     path = f"{slug}-jobs" + (f"-in-{re.sub(r'[^a-z0-9]+', '-', location.lower()).strip('-')}" if location else "")
     if page_no > 1:
         path += f"-{page_no}"
     exp = cfg.experience_max if cfg.experience_max is not None else data.total_experience_years
-    params = [f"k={quote_plus(keyword)}", f"experience={int(exp)}", "sort=1"]  # sort=1 -> most recent first
+    # sort=f is Naukri's "Date" sort (menu ids: filter-sort-r = Relevance, filter-sort-f = Date). NOTE: the old
+    # sort=1 made Naukri's frontend crash with "Oops! Something went wrong" on listing pages.
+    params = [f"k={quote_plus(keyword)}", f"experience={int(exp)}", "sort=f"]
     if location:
         params.append(f"l={quote_plus(location)}")
     age_days = 1 if cfg.freshness_hours else cfg.freshness_days
@@ -248,7 +258,10 @@ class JobSearcher:
         self.bc = browser_cfg
 
     async def _snapshot_cards(self, page: Page, url: str, source: str) -> list[JobPosting]:
-        await goto(page, url, self.bc)
+        from app.naukri.browser import set_stage
+        set_stage(f"search:listing {source}")
+        # If Naukri still shows its error screen, goto() retries with the optional filters stripped (sort/jobAge/salary).
+        await goto(page, url, self.bc, alt_urls=(_minimal_search_url(url),))
         await exists(page, "card", 8000)  # wait for results to render
         await page.mouse.wheel(0, 1500)  # trigger lazy content
         await human_pause(self.bc)
@@ -301,6 +314,8 @@ class JobSearcher:
         return jobs
 
     async def fetch_details(self, page: Page, job: JobPosting) -> JobPosting:
+        from app.naukri.browser import set_stage
+        set_stage(f"search:detail {job.title[:40]}")
         await goto(page, job.url, self.bc, alt_urls=(job.raw_url,))
         await exists(page, "apply_button", 4000)
         parse_detail(await page.content(), job)

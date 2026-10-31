@@ -14,6 +14,7 @@ RUN pip install -r requirements.txt \
     && rm -rf /var/lib/apt/lists/*
 
 COPY app ./app
+COPY CONTEXT.md ./CONTEXT.md
 COPY config/config.example.yaml ./config/config.example.yaml
 COPY config/profiles ./config/profiles
 COPY scripts/entrypoint.sh /entrypoint.sh

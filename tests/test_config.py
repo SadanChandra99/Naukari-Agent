@@ -98,3 +98,15 @@ def test_current_job_description_loaded_from_sibling_file(tmp_path):
     p = tmp_path / "c.yaml"; p.write_text(yaml.safe_dump(raw))
     s = load_settings(p, env={})
     assert s.load_profile_data(s.get_profile("me")).current_job_description == "Built things."
+
+
+def test_example_config_encodes_the_owners_requirements():
+    """A fresh install / cloud deploy from the example must behave like the tuned local setup."""
+    s = load_settings(EXAMPLE, env={})
+    assert s.search.max_applications_per_day == 0 and s.search.max_applications_per_run == 0  # unlimited
+    assert s.search.use_nvites and s.search.use_early_access and s.search.apply_on_company_site
+    assert s.search.freshness_ladder_days == [1, 3, 7] and s.search.salary_min_lpa == 20
+    assert "Infosys" in s.search.company_blacklist and "TCS" in s.search.company_blacklist
+    assert "Atlassian" in s.search.company_whitelist and "Infosys" not in s.search.company_whitelist
+    assert s.profile_update.actions.reupload_resume and s.profile_update.actions.complete_profile
+    assert s.schedule.job_cycle_interval_minutes == 45 and s.context_file == "CONTEXT.md"

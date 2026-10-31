@@ -26,7 +26,7 @@ def within_active_window(cfg: ScheduleCfg, now: datetime) -> bool:
 
 
 class AgentScheduler:
-    KINDS: tuple[str, ...] = ("update", "search", "apply")
+    KINDS: tuple[str, ...] = ("update", "cycle")  # cycle = search -> apply, repeated while it keeps finding jobs
 
     def __init__(self, settings: Settings, agent: Agent, repo: Repository, profiles: list[str]) -> None:
         self.s, self.agent, self.repo = settings, agent, repo
@@ -44,8 +44,7 @@ class AgentScheduler:
 
     def _interval(self, kind: str) -> int:
         return getattr(self.s.schedule, {"update": "profile_update_interval_minutes",
-                                         "search": "job_search_interval_minutes",
-                                         "apply": "job_apply_interval_minutes"}[kind])
+                                         "cycle": "job_cycle_interval_minutes"}[kind])
 
     def start(self) -> None:
         if self.running:

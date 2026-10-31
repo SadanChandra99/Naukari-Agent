@@ -53,7 +53,35 @@ class NaukriSession:
         self.context.set_default_navigation_timeout(self.cfg.navigation_timeout_ms)
         self.context.set_default_timeout(15000)
         self.page = await self.context.new_page()
+        self._net: list[tuple] = []  # rolling buffer of recent failing requests, for diagnosing 'Oops' screens
+        self.context.on("response", lambda r: self._net.append((r.status, r.request.method, r.url.split("?")[0][-80:]))
+                        if r.status >= 400 and "naukri" in r.url else None)
+        self.context.on("requestfailed", lambda r: self._net.append(("FAILED", r.method, r.url.split("?")[0][-80:]))
+                        if "naukri" in r.url else None)
+        self._watch = asyncio.create_task(self._watchdog())
         return self
+
+    async def _watchdog(self) -> None:
+        """Every 2s: if any tab shows Naukri's error screen, log URL + stage + failing requests and keep a screenshot
+        in data/debug/ (rate-limited). Pure observation; recovery happens in goto()/the apply flow."""
+        last = 0.0
+        while True:
+            await asyncio.sleep(2)
+            try:
+                for pg in list(self.context.pages):
+                    if pg.is_closed() or not await page_has_error(pg):
+                        continue
+                    if time.monotonic() - last < 10:
+                        continue
+                    last = time.monotonic()
+                    shot = Path(self.settings.storage.data_dir) / "debug" / f"oops-{int(time.time())}.png"
+                    shot.parent.mkdir(parents=True, exist_ok=True)
+                    await pg.screenshot(path=str(shot))
+                    log.warning("OOPS screen detected", extra={"ctx": {
+                        "stage": STAGE["now"], "url": pg.url[:160], "screenshot": str(shot),
+                        "failing_requests": self._net[-6:]}})
+            except Exception:  # noqa: BLE001 - never let diagnostics crash a run
+                continue
 
     async def save_state(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,6 +92,7 @@ class NaukriSession:
             pass
 
     async def __aexit__(self, *exc: object) -> None:
+        self._watch.cancel()
         try:
             if self.page and not self.page.is_closed():
                 await self.save_state()
@@ -140,19 +169,23 @@ async def human_type(cfg: BrowserCfg, loc: Locator, text: str, clear: bool = Tru
     await human_pause(cfg, 0.4)
 
 
-_ERROR_MARKERS = ("something went wrong", "error loading the page", "please reload")
+_ERR_RX = r"Oops!? Something went wrong|There was an error loading the page"
+STAGE = {"now": "startup"}  # what the agent is doing right now; shown in diagnostics
+
+
+def set_stage(name: str) -> None:
+    STAGE["now"] = name
 
 
 async def page_has_error(page: Page) -> bool:
-    """True when Naukri rendered its 'Oops! Something went wrong' shell instead of the real page.
+    """True when Naukri is showing its 'Oops! Something went wrong / error loading the page' screen.
 
-    Real pages are long; the error page is tiny, so a short body containing the marker is a reliable signal
-    (a long job description that merely mentions the phrase is not misdetected)."""
+    Looks for a VISIBLE element carrying the message (header/footer text around it doesn't matter, and a job
+    description that happens to contain the words is hidden/irrelevant to this exact phrase)."""
     try:
-        body = (await page.inner_text("body", timeout=3000)).lower()
+        return await page.locator(f"text=/{_ERR_RX}/i").first.is_visible()
     except Exception:  # noqa: BLE001
         return False
-    return len(body) < 700 and any(m in body for m in _ERROR_MARKERS)
 
 
 async def _load(page: Page, url: str) -> None:
@@ -176,6 +209,7 @@ async def goto(page: Page, url: str, cfg: BrowserCfg, alt_urls: tuple[str, ...] 
         for attempt in range(reloads + 1):
             if await exists(page, "access_denied"):
                 raise BlockedError("Naukri served an access-denied page")
+            await asyncio.sleep(1.5)  # the SPA renders (or fails) AFTER domcontentloaded: give it a moment
             if not await page_has_error(page):
                 await human_pause(cfg)
                 return

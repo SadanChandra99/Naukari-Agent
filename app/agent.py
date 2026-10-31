@@ -12,6 +12,7 @@ from playwright.async_api import Error as PlaywrightError
 from app.ai.matcher import Matcher
 from app.ai.provider import LLMProvider
 from app.ai.qa_agent import QAAgent
+from app.context import load_context
 from app.config import ProfileCfg, ProfileData, SearchCfg, Settings
 from app.db import models as m
 from app.db.repository import Repository
@@ -27,7 +28,7 @@ from app.safety import CircuitBreaker
 from app.util import retry_async
 
 log = logging.getLogger(__name__)
-Kind = Literal["update", "search", "apply", "all"]
+Kind = Literal["update", "search", "apply", "cycle", "all"]  # cycle = search+apply loop, no profile update
 
 
 @dataclass
@@ -41,8 +42,9 @@ class Agent:
         self.s, self.repo, self.notifier, self.llm = settings, repo, notifier, llm
         self._last_applied = 0
         self.breaker = CircuitBreaker(repo, settings.safety)
-        self.matcher = Matcher(llm)
-        self.qa = QAAgent(settings.qa, repo, llm)
+        self.context = load_context(settings.context_file, settings.context_max_chars)
+        self.matcher = Matcher(llm, self.context.llm_brief)
+        self.qa = QAAgent(settings.qa, repo, llm, self.context.llm_brief)
         self.updater = ProfileUpdater(settings, repo)
         self.searcher = JobSearcher(settings.browser)
         self.applier = JobApplier(settings.browser, settings.qa, self.qa, notifier, settings.browser.headless)
@@ -95,7 +97,7 @@ class Agent:
             await ensure_login(session, self.s, self.notifier)
             if kind in ("update", "all"):
                 parts.append(await self._update(session, profile, data))
-            if kind == "all":
+            if kind in ("all", "cycle"):
                 cycles = self.s.effective_search(profile).max_cycles_per_run
                 for n in range(1, cycles + 1):  # keep going while each cycle still applies to something
                     parts.append(f"[cycle {n}] " + await self._search(session, profile, data))

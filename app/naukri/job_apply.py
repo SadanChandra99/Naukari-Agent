@@ -14,7 +14,7 @@ from app.config import BrowserCfg, ProfileData, QACfg
 from app.db import models as m
 from app.errors import PageLoadError, PauseForHuman, SkipJob
 from app.jobs import JobPosting
-from app.naukri.browser import exists, find, find_all, goto, human_click, human_pause, human_type
+from app.naukri.browser import exists, find, find_all, goto, human_click, human_pause, human_type, page_has_error, set_stage
 from app.notify import Notifier
 from app.util import resume_payload
 
@@ -114,6 +114,7 @@ class JobApplier:
             return await self.share_interest(page, job)
         if job.source == "nvite":
             return await self.apply_nvite(page, job, data, profile)
+        set_stage(f"apply:open {job.title[:40]}")
         try:
             await goto(page, job.url, self.bc, alt_urls=(job.raw_url,))
         except PageLoadError as e:  # leave it queued so the next run retries with a fresh page
@@ -159,8 +160,22 @@ class JobApplier:
 
     # ---- chatbot loop ------------------------------------------------------- #
     async def _complete(self, page: Page, job: JobPosting, data: ProfileData, profile: str) -> ApplyResult:
-        last_q, repeats = "", 0
+        last_q, repeats, recoveries = "", 0, 0
         for _ in range(MAX_STEPS):
+            set_stage("apply:chatbot")
+            if await page_has_error(page):  # error screen mid-application: reload the posting and start the apply again
+                recoveries += 1
+                log.warning("error screen during apply; recovering (%d/3)", recoveries, extra={"ctx": {"job": job.title}})
+                if recoveries > 3:
+                    return ApplyResult(m.QUEUED, "error screen kept appearing; will retry on a later run")
+                await goto(page, job.url, self.bc, alt_urls=(job.raw_url,))
+                if await exists(page, "already_applied", 2500):
+                    return ApplyResult(m.APPLIED, "applied (verified after error screen)")
+                btn = await find(page, "apply_button", 4000)
+                if btn:
+                    await human_click(self.bc, btn)
+                    await human_pause(self.bc, 1.5)
+                continue
             if await exists(page, "apply_success", 1500):
                 return ApplyResult(m.APPLIED, "applied")
             if not await exists(page, "chatbot_container", 2500):

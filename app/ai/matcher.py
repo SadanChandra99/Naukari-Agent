@@ -41,8 +41,8 @@ class MatchResult:
 
 
 class Matcher:
-    def __init__(self, llm: LLMProvider | None = None) -> None:
-        self.llm = llm
+    def __init__(self, llm: LLMProvider | None = None, context: str = "") -> None:
+        self.llm, self.context = llm, context
 
     # ---- hard filters ------------------------------------------------------ #
     def hard_filters(self, job: JobPosting, data: ProfileData, cfg: SearchCfg) -> str:
@@ -154,7 +154,8 @@ class Matcher:
         if self.llm is None:
             return None
         system = ("You are a strict recruiter assistant. Rate how well the job fits the candidate from 0 to 100, "
-                  "using only the information given. Reply with JSON: {\"score\": number, \"reason\": string}.")
+                  "using only the information given. Reply with JSON: {\"score\": number, \"reason\": string}."
+                  + (f"\n\nOWNER'S PREFERENCES (use them when judging fit):\n{self.context}" if self.context else ""))
         prompt = (f"CANDIDATE:\n{data.llm_context()}\n\nJOB:\nTitle: {job.title}\nCompany: {job.company}\n"
                   f"Location: {job.location}\nExperience: {job.experience_text}\nSkills: {', '.join(job.skills)}\n"
                   f"Description: {job.description[:3000]}")

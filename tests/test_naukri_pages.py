@@ -78,6 +78,16 @@ def test_search_url(data):
     assert url.startswith("https://www.naukri.com/python-developer-jobs-in-bengaluru?")
     assert "k=Python+Developer" in url and "jobAge=3" in url and "experience=8" in url and "l=Bengaluru" in url
     assert "jobAge=1" in build_search_url("x", "", SearchCfg(freshness_hours=6), data)
+    # regression: sort=1 crashed Naukri's frontend ("Oops! Something went wrong"); the valid Date sort is sort=f
+    assert "sort=f" in url and "sort=1" not in url
+
+
+def test_minimal_search_url_strips_optional_filters(data):
+    from app.naukri.job_search import _minimal_search_url
+    full = build_search_url("Java Developer", "Pune", SearchCfg(freshness_days=1, salary_min_lpa=20), data)
+    mini = _minimal_search_url(full)
+    assert "k=Java+Developer" in mini and "l=Pune" in mini and "experience=" in mini
+    assert "sort=" not in mini and "jobAge" not in mini and "salary" not in mini
 
 
 def test_selectors_have_fallbacks_and_overrides(tmp_path):
@@ -175,6 +185,16 @@ class _FakePage:
 
     async def inner_text(self, sel, timeout=0):
         return "Oops! Something went wrong. Please reload to view the content" if self.loads <= self.fail else self.real
+
+    def locator(self, sel):  # page_has_error() asks for a visible element carrying the error text
+        page = self
+        class _L:
+            @property
+            def first(self_):
+                return self_
+            async def is_visible(self_):
+                return page.loads <= page.fail
+        return _L()
 
 
 def _run_goto(fail_loads, monkeypatch, alt=()):

@@ -65,7 +65,7 @@ def create_app(settings: Settings, scheduler: AgentScheduler, repo: Repository, 
         return scheduler.status()
 
     @app.post("/run", dependencies=protected)
-    async def run_now(bg: BackgroundTasks, kind: Literal["update", "search", "apply", "all"] = "all",
+    async def run_now(bg: BackgroundTasks, kind: Literal["update", "search", "apply", "cycle", "all"] = "all",
                       profile: str | None = None) -> dict:
         if scheduler._lock.locked():
             raise HTTPException(409, "a run is already in progress")

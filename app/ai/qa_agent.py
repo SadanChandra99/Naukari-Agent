@@ -327,8 +327,15 @@ LLM_SYSTEM = (
 
 
 class QAAgent:
-    def __init__(self, cfg: QACfg, repo: Repository, llm: LLMProvider | None) -> None:
-        self.cfg, self.repo, self.llm = cfg, repo, llm
+    def __init__(self, cfg: QACfg, repo: Repository, llm: LLMProvider | None, context: str = "") -> None:
+        self.cfg, self.repo, self.llm, self.context = cfg, repo, llm, context
+
+    def system_prompt(self) -> str:
+        """Fixed truthfulness rules + the owner's standing requirements from CONTEXT.md (if loaded)."""
+        if not self.context:
+            return LLM_SYSTEM
+        return (LLM_SYSTEM + "\n\nOWNER'S STANDING REQUIREMENTS (follow them; they never override rule 1, truthfulness):\n"
+                + self.context)
 
     @staticmethod
     def cache_key(q: Question) -> str:
@@ -366,7 +373,7 @@ class QAAgent:
                   + f"QUESTION: {q.text}\nFIELD TYPE: {q.input_type}\n"
                   + (f"OPTIONS: {json.dumps(q.options)}\n" if q.options else ""))
         try:
-            obj = extract_json(await self.llm.complete(LLM_SYSTEM, prompt, json_mode=True, max_tokens=250))  # type: ignore[union-attr]
+            obj = extract_json(await self.llm.complete(self.system_prompt(), prompt, json_mode=True, max_tokens=250))  # type: ignore[union-attr]
         except LLMError as e:
             log.warning("LLM could not answer question: %s", e)
             return None

@@ -7,6 +7,7 @@
 # =============================================================================
 
 app_env: local            # local | cloud  (override with APP_ENV)
+context_file: CONTEXT.md   # standing requirements; its LLM brief is injected into the AI prompts (see CONTEXT.md)
 active_profile: me        # which profile the daemon runs (override: ACTIVE_PROFILE or --profile)
 
 # ----------------------------------------------------------------------------
@@ -36,11 +37,12 @@ profiles:
 schedule:
   profile_update_interval_minutes: 720   # refresh the profile twice a day
   job_search_interval_minutes: 240       # look for new jobs every 4h
-  job_apply_interval_minutes: 120        # work through the queue every 2h
-  active_hours: [8, 22]                  # [start, end) local time; null = always
+  job_apply_interval_minutes: 120        # only for manual/--once apply; the daemon runs `cycle` below
+  job_cycle_interval_minutes: 45         # daemon: search -> apply (repeated) every 45 min = maximum daily volume
+  active_hours: null                     # [start, end) local time (e.g. [8, 22]); null = any time
   active_days: [0, 1, 2, 3, 4, 5, 6]     # Mon=0 .. Sun=6
   jitter_minutes: 10                     # each run fires at +/- N minutes
-  max_runs_per_day: 12                   # per profile, all task kinds combined
+  max_runs_per_day: 48                   # per profile, all task kinds combined
   timezone: Asia/Kolkata
   run_on_start: false                    # true = first runs ~30s after start
 
@@ -54,12 +56,10 @@ profile_update:
     update_summary: false      # rotate summary_variants
     add_skills: false          # add skills_to_add (only if they are in profile_data.yaml)
     remove_skills: false       # remove skills_to_remove from key skills
-    reupload_resume: false     # re-upload resume_path
+    reupload_resume: true      # re-upload resume_path (as <Full_Name>_Resume.pdf)
     touch_timestamp: true      # fallback: re-save headline unchanged if nothing else succeeded
-  headline_variants:
-    - "Senior Python Developer | FastAPI, AWS, Microservices"
-    - "Python Backend Engineer | FastAPI, AWS, Microservices"
-    - "Senior Backend Developer | Python, FastAPI, AWS"
+    complete_profile: true     # fill Naukri's pending 'current job description' (current_job_description.txt)
+  headline_variants: []          # empty = toggle a trailing period on your EXISTING headline (never replaces content)
   summary_variants: []
   skills_to_add: []
   skills_to_remove: []
@@ -68,28 +68,35 @@ profile_update:
 # Job search + apply
 # ----------------------------------------------------------------------------
 search:
-  keywords: ["Python Developer", "Backend Engineer", "FastAPI Developer"]
+  keywords: ["Java Developer", "Java Spring Boot Developer", "Backend Engineer", "Software Development Engineer", "SDE 2 Java", "Senior Software Engineer Java"]
   skills: []                         # extra skills for matching (profile_data.yaml skills are always used)
   experience_min: 3                  # years; job experience ranges must overlap [min, max]
-  experience_max: 8
-  locations: ["Bengaluru", "Hyderabad", "Remote"]
-  salary_min_lpa: 15                 # jobs that state a salary below this are skipped
+  experience_max: 7
+  locations: ["Hyderabad", "Bengaluru", "Pune", "Chennai"]
+  salary_min_lpa: 20                 # jobs that state a max salary below this are skipped (undisclosed = kept)
   salary_max_lpa: null
   job_type: []                       # e.g. ["full time", "permanent"]; only enforced when the job states one
   freshness_days: 3                  # posted in the last N days
   freshness_hours: null              # or last N hours (takes precedence)
+  freshness_ladder_days: [1, 3, 7]   # newest first; widens ONLY when nothing relevant is left unapplied
   include_keywords: []               # if set, job text must contain at least one
-  exclude_keywords: ["intern", "unpaid", "trainee", "walk-in"]
-  company_blacklist: []
-  company_whitelist: []              # whitelisted companies get +10 score
+  exclude_keywords: ["intern", "unpaid", "trainee", "walk-in", "fresher"]
+  # IT-services / staffing firms: never apply (whole-word match)
+  company_blacklist: ["Accenture", "Infosys", "Infosys BPM", "TCS", "Tata Consultancy Services", "Virtusa", "Wipro"]
+  # product companies: +10 score
+  company_whitelist: ["AMD", "Adobe", "Albertsons", "Amazon", "American Express", "Apple", "Arista", "Ather", "Atlassian", "Autodesk", "Barclays", "BharatPe", "BlackRock", "Booking.com", "Bosch", "Broadcom", "BrowserStack", "Byju", "CRED", "Cadence", "Cashfree", "Cisco", "Citi", "Commvault", "Databricks", "Delhivery", "Dell", "Dream11", "Dunzo", "Epic", "Ericsson", "Expedia", "Fidelity", "Flipkart", "Freshworks", "Goldman Sachs", "Google", "Groww", "HP", "Honeywell", "InMobi", "Intel", "Intuit", "JPMorgan", "Juspay", "Lenovo", "Lenskart", "LinkedIn", "Lowes", "Mastercard", "McAfee", "Meesho", "Mercedes-Benz", "Meta", "Microsoft", "Mobikwik", "Morgan Stanley", "Myntra", "Navi", "NetApp", "Netflix", "Nokia", "Nutanix", "Nvidia", "Nykaa", "Okta", "Ola", "Optum", "Oracle", "PayPal", "Paytm", "PhonePe", "PhysicsWallah", "Pine Labs", "Postman", "Pure Storage", "Qualcomm", "Rakuten", "Razorpay", "Rubrik", "SAP", "Salesforce", "Samsung", "ServiceNow", "ShareChat", "Siemens", "Slice", "Snowflake", "Splunk", "Sprinklr", "Swiggy", "Synopsys", "Target", "Texas Instruments", "Twilio", "Uber", "Unacademy", "Urban Company", "VMware", "Veritas", "Visa", "Walmart", "Wells Fargo", "Workday", "Yahoo", "Zepto", "Zerodha", "Zeta", "Zoho", "Zomato", "upGrad"]
   whitelist_only: false              # true = apply ONLY to whitelisted companies
   min_match_score: 70                # 0-100
   borderline_margin: 15              # LLM is consulted when rule score is within +/- this of the threshold
-  max_applications_per_day: 15
-  max_applications_per_run: 5
-  max_jobs_evaluated_per_run: 30
+  max_applications_per_day: 0        # 0 = UNLIMITED (apply as many as possible)
+  max_applications_per_run: 0        # 0 = UNLIMITED
+  max_cycles_per_run: 5              # 'cycle' runs: search -> apply repeated while each round still applies to something
+  max_jobs_evaluated_per_run: 100
   results_pages: 1
   use_recommended: true              # also scan "recommended jobs"
+  use_early_access: true             # 'Early access roles' -> Share interest
+  use_nvites: true                   # recruiter invitations at /mnjuser/inbox
+  apply_on_company_site: true        # follow 'Apply on company site' and fill the employer's form (stops at logins/CAPTCHAs)
   delay_between_applications_seconds: [20, 60]
   dry_run: true                      # SAFE DEFAULT: log what would be applied, apply nothing
 
