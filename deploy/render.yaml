@@ -1,0 +1,23 @@
+# Render Blueprint. Needs a paid instance because a persistent disk is required (free tier has none).
+# Secrets: set in the dashboard (sync: false). Config files: CONFIG_YAML_B64 / PROFILE_DATA_B64_<NAME> / RESUME_B64_<NAME>
+services:
+  - type: web                      # 'web' so /health is probed; the agent itself is a long-running daemon
+    name: naukri-agent
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    disk: {name: agent-data, mountPath: /data, sizeGB: 1}
+    envVars:
+      - {key: APP_ENV, value: cloud}
+      - {key: NA_API__PORT, value: "10000"}       # Render's default web port
+      - {key: LLM_PROVIDER, value: groq}
+      - {key: NA_SEARCH__DRY_RUN, value: "true"}  # flip to "false" only after a clean dry run
+      - {key: CONFIG_YAML_B64, sync: false}
+      - {key: PROFILE_DATA_B64_ME, sync: false}
+      - {key: RESUME_B64_ME, sync: false}
+      - {key: NAUKRI_EMAIL_ME, sync: false}
+      - {key: NAUKRI_PASSWORD_ME, sync: false}
+      - {key: GROQ_API_KEY, sync: false}
+      - {key: GEMINI_API_KEY, sync: false}
+      - {key: API_TOKEN, generateValue: true}

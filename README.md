@@ -1,0 +1,306 @@
+# Naukri Agent
+
+A local-first, cloud-deployable agent that **refreshes your Naukri profile**, **finds and applies to matching jobs**,
+and **answers screening/chatbot questions** with a free (offline or free-tier) LLM.
+
+> ## ⚠️ Disclaimer — read first
+> Automating Naukri.com **may violate its Terms of Service** and can lead to **account restrictions or bans**.
+> You use this software at your own risk. Be conservative:
+> - Keep intervals long (profile refresh ≥ 12 h, search ≥ 4 h, apply ≥ 2 h) and daily limits low (≤ 15 applications/day).
+> - Keep `active_hours`, `jitter_minutes` and the circuit breaker enabled.
+> - Never put untrue information in headlines, summaries or answers. The agent only answers from your `profile_data.yaml`.
+> - Start with `dry_run: true` (the default) and review the logs before going live.
+>
+> This project does **not** solve or bypass CAPTCHAs. When one appears it pauses (headed: waits for you) and notifies you.
+
+---
+
+> **Step-by-step guide (Ollama install, API keys, local run, Docker, every cloud): [docs/SETUP.md](docs/SETUP.md)**
+
+## Architecture
+
+```
+scheduler.py (APScheduler: intervals, jitter, active hours, daily run cap, pause/stop)
+   └─ agent.py  (orchestrator; circuit breaker; global error handler; retries)
+        ├─ naukri/login.py          session reuse → login → CAPTCHA/OTP handling
+        ├─ naukri/profile_updater   headline / summary / skills / resume / timestamp  (each switchable)
+        ├─ naukri/job_search.py     search + recommended → parse cards/detail (BeautifulSoup, testable offline)
+        ├─ ai/matcher.py            hard filters → rule score → LLM only for borderline → queue in SQLite
+        └─ naukri/job_apply.py      drain queue → click Apply → chatbot loop → ai/qa_agent.py
+ai/qa_agent.py   custom answers → rules → cache → LLM (truthful, JSON) → policy (skip_job | use_default | pause_and_notify)
+ai/provider.py   LLMProvider + fallback chain (ollama | groq | gemini | openai_compat | none) with timeouts/retries
+db/              SQLite: jobs (dedupe per profile), qa_cache, qa_log, run_log, kv (rotation index, breaker state)
+api/server.py    FastAPI control plane (token-protected) + /health
+notify/          Telegram, Slack webhook, email
+naukri/selectors.py   EVERY Naukri selector, with fallbacks + YAML override
+```
+
+**Search and apply are decoupled.** The search step scores jobs and stores passing ones as `queued` in SQLite; the apply
+step drains that queue within `max_applications_per_run` / `max_applications_per_day`. Jobs are unique per
+`(profile, job_id)`, so nothing is applied to twice.
+
+## Assumptions (change in config if wrong)
+
+- Python 3.11+, fully async. One browser job at a time (a lock serialises runs, also across profiles).
+- Experience, CTC and salary are in **years** and **LPA** (lakhs per annum).
+- "Apply on company site" jobs are recorded as `external` and never auto-applied.
+- A job whose salary is not disclosed is **not** rejected by the salary filter.
+- Naukri selectors are best-effort and **will drift**. Expect to tune `app/naukri/selectors.py` (or
+  `config/selectors.override.yaml`) after your first headed run.
+- Whitelisted companies get +10 score; `whitelist_only: true` makes the whitelist exclusive.
+
+---
+
+## Quick start (local)
+
+```bash
+# 1. install (creates .venv, installs deps + Chromium). Needs Python 3.11/3.12 (not 3.15 – greenlet wheels).
+make install
+make setup                      # copies config.example.yaml -> config/config.yaml and .env.example -> .env
+
+# 2. credentials: edit .env
+#      NAUKRI_EMAIL_ME=...   NAUKRI_PASSWORD_ME=...
+
+# 3. your data: edit config/profiles/me/profile_data.yaml (truthful!) and drop your resume at config/resumes/me.pdf
+#    then adjust search keywords/locations/salary in config/config.yaml
+
+# 4. LLM (free & offline): install Ollama from https://ollama.com/download, then
+ollama pull llama3.1:8b         # or: make pull-model MODEL=qwen2.5:7b
+
+# 5. validate, then do a headed dry run
+make check
+make dry                        # one full pass, visible browser, NOTHING is submitted
+```
+
+Without `make`: `python -m app --check`, `python -m app --once all --dry-run --headed --force`.
+
+### CLI
+
+| Command | What it does |
+|---|---|
+| `python -m app` | daemon: scheduler (+ control API if `api.enabled`) |
+| `python -m app --once all\|update\|search\|apply` | one pass then exit (cron, CI, Cloud Run Jobs). Honors active hours/run cap unless `--force` |
+| `--profile me --profile friend` / `--profile me,friend` / `--profile all` | run profiles **in sequence** |
+| `--dry-run` / `--live` | override `search.dry_run` for this invocation |
+| `--headed` | show the browser (rejected when `APP_ENV=cloud`) |
+| `--check` | validate config, profile data and credentials, then exit |
+
+## First-run checklist (dry-run first)
+
+1. [ ] `make check` prints `OK profile …` and `OK config …` (credentials + profile data valid).
+2. [ ] `search.dry_run: true` (default). Confirm in the startup log line: `dry_run=True`.
+3. [ ] `make dry` with a **headed** browser. Log in; if CAPTCHA/OTP appears, solve it — cookies are saved to
+       `data/sessions/me/state.json` and reused afterwards.
+4. [ ] Watch the log: login detected? listings found? If `0 found` or `login form not found`, fix selectors (see Troubleshooting).
+5. [ ] Inspect what would be applied: `sqlite3 data/naukri_agent.db "select score,title,company,status,reason from jobs order by id desc limit 30"`.
+       Tune `min_match_score`, keywords, `exclude_keywords` until the queue looks right.
+6. [ ] Run `make update` once (profile refresh) and check your Naukri profile shows a sensible headline/last-updated.
+7. [ ] Review Q&A decisions: `sqlite3 data/naukri_agent.db "select question,answer,source,action from qa_log order by id desc"`.
+       Add recurring answers under `custom_answers` in `profile_data.yaml`. Pick `qa.unanswerable_policy`.
+8. [ ] Set conservative limits: `max_applications_per_day ≤ 15`, `max_applications_per_run ≤ 5`, active hours on.
+9. [ ] Go live for **one** supervised run: `make live` (headed). Verify the applications on Naukri.
+10. [ ] Only then set `search.dry_run: false` (or `DRY_RUN=false`) and start the daemon: `make run`.
+
+---
+
+## Configuration
+
+- `config/config.yaml` (from `config.example.yaml`, fully commented) + `.env` for secrets. **Environment variables override YAML.**
+- Any key: `NA_<SECTION>__<KEY>=value` (value parsed as YAML), e.g. `NA_LLM__PROVIDER=groq`, `NA_SEARCH__MIN_MATCH_SCORE=80`,
+  `NA_SEARCH__KEYWORDS="[Go Developer, Rust Developer]"`, `NA_LLM__OLLAMA__BASE_URL=http://ollama:11434`.
+  Shortcuts: `APP_ENV`, `ACTIVE_PROFILE`, `LLM_PROVIDER`, `DRY_RUN`, `HEADLESS`, `CONFIG_FILE`.
+- Typos in `config.yaml` are rejected at startup (unknown keys are errors).
+- Passwords/keys are only ever read from env and are redacted from all logs.
+
+### Profile refresh actions
+
+`profile_update.actions` toggles: `edit_headline`, `update_summary`, `add_skills`, `remove_skills`, `reupload_resume`,
+`touch_timestamp`. Headlines/summaries rotate through the variants **you** list (all must be true). With fewer than two
+variants it alternates a trailing period. `add_skills` only adds skills that also exist in `profile_data.yaml`.
+
+### Job matching
+
+1. **Hard filters**: exclude/include keywords, blacklist/whitelist, freshness, experience range, salary range, location
+   (with Bangalore/Bengaluru-style aliases), job type, external-apply.
+2. **Rule score (0–100)**: skills 55 %, title 15 %, experience 20 %, location 10 % (+10 whitelist bonus).
+3. **LLM score** only when the rule score is within `±borderline_margin` of `min_match_score`; final = 0.4·rule + 0.6·LLM.
+   If no LLM is available the rule score decides.
+
+### Screening questions
+
+Order: `custom_answers` → built-in rules (notice period → bucket option, CTC, years per skill, total experience,
+location, relocation, company, role, education, contact) → DB cache → LLM → policy.
+The LLM prompt contains only your career data (contact details are excluded unless `qa.share_contact_with_llm`), demands
+truthful, data-only answers, and returns `{answerable, answer, confidence}`. Answers must match the offered options and
+exceed `qa.min_confidence`, else the policy applies:
+
+| `unanswerable_policy` | behaviour |
+|---|---|
+| `skip_job` (default) | abandon this application, status `skipped` |
+| `use_default` | use `qa.default_answers` (text/textarea/number/yes_no); missing default → skip |
+| `pause_and_notify` | notify you; headed mode waits `wait_for_manual_seconds` for you to answer in the browser; headless marks `needs_review` |
+
+Every question and answer is stored in `qa_log` (also `GET /qa`).
+
+---
+
+## LLM providers (all free)
+
+Set `llm.provider` (or `LLM_PROVIDER`) and optionally `llm.fallback_chain`, e.g. `[groq, gemini]`.
+
+| Provider | Setup |
+|---|---|
+| `ollama` (default, offline) | install Ollama, `ollama pull llama3.1:8b` (or `qwen2.5:7b`, `phi3`); `llm.ollama.base_url` / `model` |
+| `groq` | free key at console.groq.com → `GROQ_API_KEY`; `llm.groq.model` |
+| `gemini` | free key at aistudio.google.com → `GEMINI_API_KEY`; `llm.gemini.model` |
+| `openai_compat` | LM Studio / OpenRouter free models / vLLM: `base_url`, `model`, `OPENAI_COMPAT_API_KEY` |
+| `none` | rules only — profile refresh and rule-answerable flows still work |
+
+Providers lacking an API key are skipped with a warning; if none remain, the agent drops to rules-only mode. Each call has
+`timeout_seconds` and `retries` with exponential backoff before moving down the chain.
+Model names on free tiers change over time — if you see HTTP 404/400 from a provider, update `model:`.
+
+## Local ↔ cloud
+
+Single switch: `APP_ENV=local|cloud` (the `environments:` block in `config.yaml` is merged on top).
+
+| | local | cloud |
+|---|---|---|
+| browser | headed or headless | **headless forced** |
+| LLM default | Ollama @ localhost | Groq → Gemini fallback |
+| storage | `./data` | `/data` (mount a persistent volume) |
+| API | off | on (needs `API_TOKEN`) |
+
+Nothing else changes; same code, same image.
+
+## Docker
+
+```bash
+cp .env.example .env && cp config/config.example.yaml config/config.yaml   # edit both
+docker compose up -d --build                         # agent + hosted free LLM (set GROQ_API_KEY)
+# fully offline LLM instead:
+docker compose --profile ollama up -d --build
+./scripts/pull_model.sh llama3.1:8b                  # downloads the model into the ollama-models volume
+# and set LLM_PROVIDER=ollama in .env
+curl localhost:8080/health
+```
+Volumes: `./config` → `/app/config` (config, profiles, resumes) and `agent-data` → `/data` (DB, cookies, logs).
+Containers can't show a browser, so **log in once locally (headed)** to solve any CAPTCHA, then copy
+`data/sessions/<profile>/state.json` into the volume if you want the cloud to start already logged in.
+
+### Config on platforms without file mounts
+
+The image entrypoint materialises base64 env vars (non-secret files only; credentials stay in secret env vars):
+`CONFIG_YAML_B64` → `config.yaml`, `PROFILE_DATA_B64_<NAME>` → `profiles/<name>/profile_data.yaml`,
+`RESUME_B64_<NAME>` → `resumes/<name>.pdf`. Generate with `base64 -i file` (macOS) / `base64 -w0 file` (Linux).
+Set `resume_path: config/resumes/<name>.pdf` in the profile.
+
+## Cloud deployment
+
+Always run **exactly one** instance per Naukri account. Start every deployment with `NA_SEARCH__DRY_RUN=true`.
+Config files for all of these are in `deploy/`.
+
+**Docker on any VPS** (Hetzner, DigitalOcean, EC2, …): install Docker, clone, create `.env` + `config/config.yaml`, then
+`docker compose up -d --build`. Put it behind your own TLS proxy if you expose the API (or keep `127.0.0.1`, the default).
+
+**Render** – `deploy/render.yaml` (paid instance; needs a persistent disk). New → Blueprint → set the secret env vars.
+
+**Railway** – New project → deploy from repo (uses `deploy/railway.json`, Dockerfile). Add a **Volume** mounted at `/data`,
+set env vars (`APP_ENV=cloud`, secrets, `CONFIG_YAML_B64`, …).
+
+**Fly.io** – `deploy/fly.toml`: `fly launch --no-deploy --copy-config -c deploy/fly.toml`, `fly volumes create agent_data --size 1`,
+`fly secrets set …` (commands at the top of the file), `fly deploy -c deploy/fly.toml`.
+
+**AWS** – *ECS Fargate:* push the image to ECR, create an EFS file system (mounted at `/data`), store secrets in
+Secrets Manager / SSM, register `deploy/aws/ecs-task-definition.json`, run it as a service with `desiredCount: 1`.
+*EC2:* a `t3.small`, Docker + the compose flow above.
+
+**GCP** – *VM (recommended for the daemon):* an e2-small with Docker + compose flow; use a persistent disk.
+*Cloud Run Job:* `deploy/gcp/cloudrun-job.yaml` runs `--once all` per execution with a GCS-mounted `/data`, triggered by Cloud
+Scheduler (commands at the top of the file).
+
+**Azure Container Apps** – `deploy/azure/containerapp.yaml` with an Azure Files share at `/data`, `minReplicas: maxReplicas: 1`.
+
+**GitHub Actions cron (lightweight)** – `.github/workflows/naukri-agent.yml` runs one pass on a schedule, restoring/saving
+`data/` via `actions/cache`. Use a **private** repo and store config as secrets (see header of the workflow). It runs
+dry-run unless you trigger it manually with `live=true` or set the repo variable `NAUKRI_LIVE=true`.
+Caveat: no CAPTCHA solving there, and the cache can be evicted after 7 idle days.
+
+## Control API
+
+Enabled with `api.enabled: true`; every endpoint except `/health` needs `Authorization: Bearer $API_TOKEN`. The app refuses to
+start the API without a token. Docs/OpenAPI endpoints are disabled.
+
+```bash
+H="Authorization: Bearer $API_TOKEN"
+curl localhost:8080/health
+curl -H "$H" localhost:8080/status
+curl -H "$H" -X POST localhost:8080/agent/pause        # also /agent/resume, /agent/stop, /agent/start
+curl -H "$H" -X POST "localhost:8080/run?kind=search&profile=me"      # trigger now (409 if busy)
+curl -H "$H" "localhost:8080/logs?n=50"
+curl -H "$H" "localhost:8080/jobs?status=queued&limit=20"             # applied|queued|skipped|external|needs_review|failed
+curl -H "$H" "localhost:8080/qa?limit=20"
+curl -H "$H" -X POST "localhost:8080/profile/active?name=friend"      # switch active profile
+curl -H "$H" -X POST localhost:8080/agent/reset-breaker
+```
+
+## Add a friend's profile
+
+1. In `config.yaml` add under `profiles:` `- name: friend`, `resume_path`, `profile_data_path`, and optional `search:` /
+   `profile_update:` overrides (merged over the global blocks).
+2. Create `config/profiles/friend/profile_data.yaml` (copy `me`'s) and their resume in `config/resumes/`.
+3. Add `NAUKRI_EMAIL_FRIEND` / `NAUKRI_PASSWORD_FRIEND` to `.env`.
+4. Run: `python -m app --once all --profile friend`, or in sequence `--profile me,friend` / `--profile all`, or switch the
+   daemon with `ACTIVE_PROFILE=friend` / `POST /profile/active`. Each profile has its own cookies
+   (`data/sessions/<name>/`), dedupe list, daily counters and Q&A cache.
+
+Only use accounts you own or have explicit permission to operate.
+
+## Reliability and safety features
+
+- Session reuse; re-login on expiry; CAPTCHA/OTP → notify + (headed) wait / (headless) stop.
+- Human-like pacing: random delays, per-keystroke typing, jittered schedule, active hours/days, daily run cap.
+- Retries with exponential backoff; global error handler; **circuit breaker** (N consecutive failures, or immediately on
+  403/429/"access denied") pauses all runs for `breaker_cooldown_hours`; persisted in the DB; `POST /agent/reset-breaker`.
+- Secrets never logged (value-based redaction) or committed (`.gitignore`); cookie file is `chmod 600`.
+- Rotating JSON logs in `data/logs/agent.log` + readable console output.
+
+## Tests
+
+```bash
+make test        # or: .venv/bin/python -m pytest
+```
+Covers config loading/overrides, the matcher (filters, scoring, LLM borderline blending), Q&A rules/cache/policies, and the
+Naukri listing/detail parsers using mocked HTML pages. Playwright interaction code (login, apply chatbot) needs the live
+site and is verified through the headed dry run.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `login form not found` / `0 listings` | Selectors drifted. Run headed (`make dry`), inspect the element, add the new selector at the **top** of the key in `config/selectors.override.yaml`. |
+| CAPTCHA/OTP every run | Log in headed once so cookies persist; lower frequency; check you are not running two copies. |
+| `circuit breaker open` | A block or repeated failures were detected. Inspect logs, wait, or `POST /agent/reset-breaker`. Reduce limits. |
+| `ollama unreachable` | `ollama serve` running? In Docker use `NA_LLM__OLLAMA__BASE_URL=http://ollama:11434` and the `ollama` profile. `ollama pull <model>`. |
+| `LLM provider 'groq' skipped: env var … not set` | Set `GROQ_API_KEY`/`GEMINI_API_KEY`; otherwise the agent runs rules-only. |
+| Everything is `skipped` with `score < 70` | Lower `min_match_score`, add keywords/skills, or check `profile_data.yaml` skills. |
+| Jobs skipped `location mismatch` | Add the city to `search.locations` or `preferred_locations`. |
+| Questions always `skip_job` | See `qa_log`; add `custom_answers` or switch the policy. Small models (phi3) are weaker — try `qwen2.5:7b`. |
+| `--headed is not allowed with APP_ENV=cloud` | Cloud is headless by design; use `APP_ENV=local` on your machine. |
+| `greenlet` build failure on install | Use Python 3.11/3.12 (very new Python versions lack wheels). |
+| Chromium crashes in Docker | Keep `shm_size: 1gb` (compose) / ≥1 GB RAM. |
+| `database is locked` on network shares | Point `NA_STORAGE__DB_PATH` to a local disk path; keep only cookies on the share. |
+
+## Project layout
+
+```
+app/            main.py scheduler.py agent.py config.py safety.py logging_setup.py util.py jobs.py errors.py
+  naukri/       selectors.py browser.py login.py profile_updater.py job_search.py job_apply.py
+  ai/           provider.py ollama.py groq.py gemini.py openai_compat.py qa_agent.py matcher.py
+  db/           models.py repository.py
+  notify/       telegram.py slack.py email.py
+  api/          server.py
+config/         config.example.yaml  profiles/<name>/profile_data.yaml  resumes/
+deploy/         render.yaml railway.json fly.toml aws/ gcp/ azure/      .github/workflows/naukri-agent.yml
+scripts/        pull_model.sh entrypoint.sh      tests/      Dockerfile docker-compose.yml Makefile
+```

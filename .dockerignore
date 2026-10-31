@@ -1,0 +1,10 @@
+.git
+.venv
+.env
+data
+tests
+deploy
+**/__pycache__
+config/config.yaml
+config/resumes/*
+.github

@@ -1,0 +1,38 @@
+# Cloud Run *Job* (one pass per execution, triggered by Cloud Scheduler). State is kept in a GCS bucket
+# mounted at /data. SQLite on GCS FUSE is acceptable for a single serial job, but for a daemon with the API
+# prefer a small VM (see README, "GCP VM").
+#
+#   gcloud run jobs replace deploy/gcp/cloudrun-job.yaml --region REGION
+#   gcloud scheduler jobs create http naukri-agent-cron --location REGION --schedule "0 10,16 * * 1-6" \
+#     --time-zone "Asia/Kolkata" --http-method POST \
+#     --uri "https://REGION-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/PROJECT/jobs/naukri-agent:run" \
+#     --oauth-service-account-email SCHEDULER_SA@PROJECT.iam.gserviceaccount.com
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: naukri-agent
+spec:
+  template:
+    spec:
+      template:
+        spec:
+          maxRetries: 0
+          timeoutSeconds: 1800
+          volumes:
+            - name: agent-data
+              csi: {driver: gcsfuse.run.googleapis.com, volumeAttributes: {bucketName: YOUR-BUCKET}}
+          containers:
+            - image: REGION-docker.pkg.dev/PROJECT/naukri/naukri-agent:latest
+              args: ["python", "-m", "app", "--once", "all"]
+              resources: {limits: {cpu: "1", memory: 2Gi}}
+              volumeMounts: [{name: agent-data, mountPath: /data}]
+              env:
+                - {name: APP_ENV, value: cloud}
+                - {name: LLM_PROVIDER, value: groq}
+                - {name: NA_API__ENABLED, value: "false"}
+                - {name: NA_SEARCH__DRY_RUN, value: "true"}
+                - {name: NAUKRI_EMAIL_ME, valueFrom: {secretKeyRef: {name: naukri-email-me, key: latest}}}
+                - {name: NAUKRI_PASSWORD_ME, valueFrom: {secretKeyRef: {name: naukri-password-me, key: latest}}}
+                - {name: GROQ_API_KEY, valueFrom: {secretKeyRef: {name: groq-api-key, key: latest}}}
+                - {name: CONFIG_YAML_B64, valueFrom: {secretKeyRef: {name: naukri-config-b64, key: latest}}}
+                - {name: PROFILE_DATA_B64_ME, valueFrom: {secretKeyRef: {name: naukri-profile-me-b64, key: latest}}}

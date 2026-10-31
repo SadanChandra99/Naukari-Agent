@@ -1,0 +1,36 @@
+# secrets
+.env
+.env.*
+!.env.example
+config/config.yaml
+config/selectors.override.yaml
+
+# personal data
+config/profiles/*/
+!config/profiles/me/
+config/profiles/me/*
+!config/profiles/me/profile_data.yaml
+config/resumes/*
+!config/resumes/.gitkeep
+
+# runtime state (sessions/cookies, DB, logs)
+data/
+*.db
+*.sqlite3
+*.log
+state.json
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# misc
+.DS_Store
+.idea/
+.vscode/

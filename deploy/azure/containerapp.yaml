@@ -1,0 +1,43 @@
+# Azure Container Apps (always-on daemon, Azure Files for /data).
+#   az group create -n naukri-rg -l centralindia
+#   az containerapp env create -n naukri-env -g naukri-rg -l centralindia
+#   az storage account create -n NAUKRISTORAGE -g naukri-rg -l centralindia --sku Standard_LRS
+#   az storage share-rm create --storage-account NAUKRISTORAGE --name agent-data
+#   az containerapp env storage set -n naukri-env -g naukri-rg --storage-name agentdata \
+#       --azure-file-account-name NAUKRISTORAGE --azure-file-account-key "$KEY" \
+#       --azure-file-share-name agent-data --access-mode ReadWrite
+#   az containerapp create -n naukri-agent -g naukri-rg --yaml deploy/azure/containerapp.yaml
+# SQLite over SMB can hit locking issues; the agent uses a single process, which is fine. If you see
+# "database is locked", point NA_STORAGE__DB_PATH at a local path (/tmp) and keep only cookies on the share.
+properties:
+  managedEnvironmentId: /subscriptions/SUB_ID/resourceGroups/naukri-rg/providers/Microsoft.App/managedEnvironments/naukri-env
+  configuration:
+    ingress: {external: false, targetPort: 8080}
+    secrets:
+      - {name: naukri-email-me, value: "SET_ME"}
+      - {name: naukri-password-me, value: "SET_ME"}
+      - {name: groq-api-key, value: "SET_ME"}
+      - {name: api-token, value: "SET_ME"}
+      - {name: config-b64, value: "SET_ME"}
+      - {name: profile-me-b64, value: "SET_ME"}
+  template:
+    containers:
+      - name: agent
+        image: YOURREGISTRY.azurecr.io/naukri-agent:latest
+        resources: {cpu: 1.0, memory: 2Gi}
+        env:
+          - {name: APP_ENV, value: cloud}
+          - {name: LLM_PROVIDER, value: groq}
+          - {name: NA_SEARCH__DRY_RUN, value: "true"}
+          - {name: NAUKRI_EMAIL_ME, secretRef: naukri-email-me}
+          - {name: NAUKRI_PASSWORD_ME, secretRef: naukri-password-me}
+          - {name: GROQ_API_KEY, secretRef: groq-api-key}
+          - {name: API_TOKEN, secretRef: api-token}
+          - {name: CONFIG_YAML_B64, secretRef: config-b64}
+          - {name: PROFILE_DATA_B64_ME, secretRef: profile-me-b64}
+        volumeMounts: [{volumeName: data, mountPath: /data}]
+        probes:
+          - {type: Liveness, httpGet: {path: /health, port: 8080}, periodSeconds: 60, initialDelaySeconds: 30}
+    scale: {minReplicas: 1, maxReplicas: 1}   # exactly one: never run two copies against one account
+    volumes:
+      - {name: data, storageType: AzureFile, storageName: agentdata}

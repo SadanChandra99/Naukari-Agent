@@ -1,0 +1,41 @@
+# Agent only (use a hosted free LLM):          docker compose up -d --build
+# Agent + local Ollama (fully offline LLM):     docker compose --profile ollama up -d --build
+#                                               ./scripts/pull_model.sh llama3.1:8b
+services:
+  agent:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_ENV: ${APP_ENV:-cloud}
+      CONFIG_FILE: /app/config/config.yaml
+      NA_STORAGE__DATA_DIR: /data
+      NA_BROWSER__HEADLESS: "true"            # no display inside a container
+      NA_API__ENABLED: "true"
+      NA_API__HOST: 0.0.0.0
+      # Point at the bundled Ollama service when it is running (harmless otherwise):
+      NA_LLM__OLLAMA__BASE_URL: ${OLLAMA_URL:-http://ollama:11434}
+    volumes:
+      - ./config:/app/config                   # config.yaml, profiles/, resumes/
+      - agent-data:/data                       # SQLite DB, per-profile cookies, logs
+    ports:
+      - "127.0.0.1:8080:8080"                  # control API (token protected); remove to hide
+    shm_size: "1gb"                            # Chromium needs more than the 64MB default
+
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama            # downloaded models persist here
+    ports:
+      - "127.0.0.1:11434:11434"
+    # GPU (optional, needs NVIDIA container toolkit):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+volumes:
+  agent-data:
+  ollama-models:

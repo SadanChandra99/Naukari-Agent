@@ -1,0 +1,210 @@
+# =============================================================================
+# Naukri Agent configuration.  Copy to config/config.yaml and edit.
+#   cp config/config.example.yaml config/config.yaml
+#
+# Precedence: this file  <  environments.<APP_ENV> overlay  <  env vars (NA_SECTION__KEY=...)
+# Secrets are NEVER put here: only the *names* of environment variables.
+# =============================================================================
+
+app_env: local            # local | cloud  (override with APP_ENV)
+active_profile: me        # which profile the daemon runs (override: ACTIVE_PROFILE or --profile)
+
+# ----------------------------------------------------------------------------
+# Profiles. Add a friend by copying the block + creating config/profiles/<name>/
+# Credentials come from env: NAUKRI_EMAIL_<NAME> and NAUKRI_PASSWORD_<NAME>
+# (or set email_env / password_env explicitly). Sessions are stored per profile.
+# ----------------------------------------------------------------------------
+profiles:
+  - name: me
+    enabled: true
+    resume_path: config/resumes/me.pdf
+    profile_data_path: config/profiles/me/profile_data.yaml
+    # skills_file: config/profiles/me/skills.txt     # optional extra skills ("name" or "name: years")
+    search: {}              # per-profile overrides of the global `search:` block below
+    profile_update: {}      # per-profile overrides of `profile_update:`
+  # - name: friend
+  #   resume_path: config/resumes/friend.pdf
+  #   profile_data_path: config/profiles/friend/profile_data.yaml
+  #   search:
+  #     keywords: ["Java Developer"]
+  #     locations: ["Hyderabad"]
+  #     min_match_score: 75
+
+# ----------------------------------------------------------------------------
+# Schedule. Be conservative: aggressive automation risks account restrictions.
+# ----------------------------------------------------------------------------
+schedule:
+  profile_update_interval_minutes: 720   # refresh the profile twice a day
+  job_search_interval_minutes: 240       # look for new jobs every 4h
+  job_apply_interval_minutes: 120        # work through the queue every 2h
+  active_hours: [8, 22]                  # [start, end) local time; null = always
+  active_days: [0, 1, 2, 3, 4, 5, 6]     # Mon=0 .. Sun=6
+  jitter_minutes: 10                     # each run fires at +/- N minutes
+  max_runs_per_day: 12                   # per profile, all task kinds combined
+  timezone: Asia/Kolkata
+  run_on_start: false                    # true = first runs ~30s after start
+
+# ----------------------------------------------------------------------------
+# Profile refresh. Every action is independently switchable.
+# NEVER put anything untrue in the variants: they are written to your real profile.
+# ----------------------------------------------------------------------------
+profile_update:
+  actions:
+    edit_headline: true        # rotate headline_variants (or toggle a trailing period if <2 variants)
+    update_summary: false      # rotate summary_variants
+    add_skills: false          # add skills_to_add (only if they are in profile_data.yaml)
+    remove_skills: false       # remove skills_to_remove from key skills
+    reupload_resume: false     # re-upload resume_path
+    touch_timestamp: true      # fallback: re-save headline unchanged if nothing else succeeded
+  headline_variants:
+    - "Senior Python Developer | FastAPI, AWS, Microservices"
+    - "Python Backend Engineer | FastAPI, AWS, Microservices"
+    - "Senior Backend Developer | Python, FastAPI, AWS"
+  summary_variants: []
+  skills_to_add: []
+  skills_to_remove: []
+
+# ----------------------------------------------------------------------------
+# Job search + apply
+# ----------------------------------------------------------------------------
+search:
+  keywords: ["Python Developer", "Backend Engineer", "FastAPI Developer"]
+  skills: []                         # extra skills for matching (profile_data.yaml skills are always used)
+  experience_min: 3                  # years; job experience ranges must overlap [min, max]
+  experience_max: 8
+  locations: ["Bengaluru", "Hyderabad", "Remote"]
+  salary_min_lpa: 15                 # jobs that state a salary below this are skipped
+  salary_max_lpa: null
+  job_type: []                       # e.g. ["full time", "permanent"]; only enforced when the job states one
+  freshness_days: 3                  # posted in the last N days
+  freshness_hours: null              # or last N hours (takes precedence)
+  include_keywords: []               # if set, job text must contain at least one
+  exclude_keywords: ["intern", "unpaid", "trainee", "walk-in"]
+  company_blacklist: []
+  company_whitelist: []              # whitelisted companies get +10 score
+  whitelist_only: false              # true = apply ONLY to whitelisted companies
+  min_match_score: 70                # 0-100
+  borderline_margin: 15              # LLM is consulted when rule score is within +/- this of the threshold
+  max_applications_per_day: 15
+  max_applications_per_run: 5
+  max_jobs_evaluated_per_run: 30
+  results_pages: 1
+  use_recommended: true              # also scan "recommended jobs"
+  delay_between_applications_seconds: [20, 60]
+  dry_run: true                      # SAFE DEFAULT: log what would be applied, apply nothing
+
+# ----------------------------------------------------------------------------
+# LLM. Default = Ollama (free, offline). Switch with llm.provider or LLM_PROVIDER.
+# ----------------------------------------------------------------------------
+llm:
+  provider: ollama                   # ollama | groq | gemini | openai_compat | none (rules only)
+  fallback_chain: []                 # e.g. [groq, gemini]; tried in order if the primary fails
+  timeout_seconds: 60
+  retries: 2
+  temperature: 0.1
+  ollama:
+    base_url: http://localhost:11434
+    model: llama3.1:8b               # or qwen2.5:7b, phi3, ...
+  groq:                              # free tier; key in env GROQ_API_KEY
+    model: llama-3.1-8b-instant
+    api_key_env: GROQ_API_KEY
+  gemini:                            # free tier; key in env GEMINI_API_KEY
+    model: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+  openai_compat:                     # LM Studio, OpenRouter (:free models), vLLM, ...
+    base_url: http://localhost:1234/v1
+    model: local-model
+    api_key_env: OPENAI_COMPAT_API_KEY
+
+# ----------------------------------------------------------------------------
+# Screening-question answering
+# ----------------------------------------------------------------------------
+qa:
+  use_llm: true
+  min_confidence: 0.6
+  unanswerable_policy: skip_job      # skip_job | use_default | pause_and_notify
+  default_answers:                   # used by use_default (missing key -> skip job)
+    text: "Please refer to my resume."
+    textarea: "Please refer to my resume."
+    # number: "0"                    # only if truthful for you
+    # yes_no: "No"
+  share_contact_with_llm: false      # send email/phone to the LLM? (off: only career data is sent)
+  wait_for_manual_seconds: 300       # headed only: how long to wait when pause_and_notify triggers
+
+# ----------------------------------------------------------------------------
+# Browser (Playwright / Chromium)
+# ----------------------------------------------------------------------------
+browser:
+  headless: false                    # local: false is handy for debugging + manual CAPTCHA/OTP. cloud forces true.
+  slow_mo_ms: 0
+  user_agent: ""                     # empty = realistic desktop Chrome UA
+  viewport_width: 1366
+  viewport_height: 820
+  locale: en-IN
+  timezone_id: Asia/Kolkata
+  delay_min_seconds: 0.8
+  delay_max_seconds: 2.8
+  navigation_timeout_ms: 45000
+  manual_challenge_wait_seconds: 300
+
+# ----------------------------------------------------------------------------
+# Reliability
+# ----------------------------------------------------------------------------
+safety:
+  max_retries: 3
+  backoff_base_seconds: 2.0
+  breaker_failure_threshold: 5       # consecutive failed runs before pausing
+  breaker_cooldown_hours: 6          # a suspected block opens the breaker immediately
+
+# ----------------------------------------------------------------------------
+# Notifications (all optional). Secrets via env vars.
+# ----------------------------------------------------------------------------
+notify:
+  events: [apply_summary, challenge, error, qa_pause, circuit_open]
+  telegram: {enabled: false, bot_token_env: TELEGRAM_BOT_TOKEN, chat_id_env: TELEGRAM_CHAT_ID}
+  slack: {enabled: false, webhook_url_env: SLACK_WEBHOOK_URL}
+  email:
+    enabled: false
+    smtp_host: smtp.gmail.com
+    smtp_port: 587
+    use_tls: true
+    username_env: SMTP_USERNAME
+    password_env: SMTP_PASSWORD
+    from_addr: ""
+    to_addrs: []
+
+# ----------------------------------------------------------------------------
+# Control API (FastAPI). Needs API_TOKEN in env when enabled.
+# ----------------------------------------------------------------------------
+api:
+  enabled: false
+  host: 127.0.0.1
+  port: 8080
+  token_env: API_TOKEN
+
+# ----------------------------------------------------------------------------
+# Storage. SQLite DB, per-profile sessions and rotating logs live under data_dir.
+# In the cloud mount a persistent volume at /data.
+# ----------------------------------------------------------------------------
+storage:
+  data_dir: ./data
+  db_path: ""                        # default <data_dir>/naukri_agent.db
+  log_dir: ""                        # default <data_dir>/logs
+  log_level: INFO
+  log_max_mb: 5
+  log_backups: 5
+
+# ----------------------------------------------------------------------------
+# Environment overlays: selected by APP_ENV, deep-merged over everything above.
+# ----------------------------------------------------------------------------
+environments:
+  local:
+    browser: {headless: false}
+    llm: {provider: ollama}
+  cloud:
+    browser: {headless: true}
+    llm:
+      provider: groq                 # free hosted tier; Ollama is impractical on tiny VMs
+      fallback_chain: [gemini]
+    storage: {data_dir: /data}
+    api: {enabled: true, host: 0.0.0.0, port: 8080}

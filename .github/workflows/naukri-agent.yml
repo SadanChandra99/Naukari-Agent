@@ -1,0 +1,67 @@
+# Lightweight alternative to an always-on server: run one pass on a cron schedule.
+# Setup: Settings -> Secrets and variables -> Actions. Add secrets:
+#   CONFIG_YAML            full contents of your config/config.yaml (no secrets in it)
+#   PROFILE_DATA_ME        contents of config/profiles/me/profile_data.yaml
+#   NAUKRI_EMAIL_ME, NAUKRI_PASSWORD_ME, GROQ_API_KEY (and/or GEMINI_API_KEY), optional TELEGRAM_*.
+# NOTE: use a PRIVATE repo. Cookies/DB persist between runs through actions/cache (best-effort: caches
+# evicted after 7 days idle). CAPTCHA/OTP cannot be solved here: log in once locally (headed) and, if you
+# want, seed the cache; otherwise expect "challenge" notifications.
+name: naukri-agent
+on:
+  schedule:
+    - cron: "30 4,10 * * 1-6"      # UTC. = 10:00 and 16:00 IST, Mon-Sat. Keep runs sparse.
+  workflow_dispatch:
+    inputs:
+      kind: {description: "update | search | apply | all", default: "all"}
+      live: {description: "true = really apply", default: "false"}
+
+concurrency: {group: naukri-agent, cancel-in-progress: false}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt && playwright install --with-deps chromium
+      - name: Restore state (DB + cookies)
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: naukri-data-${{ github.run_id }}
+          restore-keys: naukri-data-
+      - name: Write config
+        run: |
+          mkdir -p config/profiles/me
+          printf '%s' "$CONFIG_YAML" > config/config.yaml
+          printf '%s' "$PROFILE_DATA_ME" > config/profiles/me/profile_data.yaml
+        env:
+          CONFIG_YAML: ${{ secrets.CONFIG_YAML }}
+          PROFILE_DATA_ME: ${{ secrets.PROFILE_DATA_ME }}
+      - name: Run agent (one pass)
+        env:
+          APP_ENV: cloud
+          NA_STORAGE__DATA_DIR: ${{ github.workspace }}/data
+          NA_API__ENABLED: "false"
+          NAUKRI_EMAIL_ME: ${{ secrets.NAUKRI_EMAIL_ME }}
+          NAUKRI_PASSWORD_ME: ${{ secrets.NAUKRI_PASSWORD_ME }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          MODE=--dry-run
+          if [ "${{ github.event.inputs.live }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" -a "${{ vars.NAUKRI_LIVE }}" = "true" ]; then MODE=--live; fi
+          python -m app --once "${{ github.event.inputs.kind || 'all' }}" --profile me $MODE
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: naukri-data-${{ github.run_id }}
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: agent-logs, path: data/logs, retention-days: 3}

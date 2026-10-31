@@ -1,0 +1,46 @@
+{
+  "family": "naukri-agent",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/naukri-agent-task",
+  "volumes": [
+    {
+      "name": "agent-data",
+      "efsVolumeConfiguration": { "fileSystemId": "fs-XXXXXXXX", "transitEncryption": "ENABLED" }
+    }
+  ],
+  "containerDefinitions": [
+    {
+      "name": "agent",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/naukri-agent:latest",
+      "essential": true,
+      "portMappings": [{ "containerPort": 8080, "protocol": "tcp" }],
+      "mountPoints": [{ "sourceVolume": "agent-data", "containerPath": "/data" }],
+      "environment": [
+        { "name": "APP_ENV", "value": "cloud" },
+        { "name": "LLM_PROVIDER", "value": "groq" },
+        { "name": "NA_SEARCH__DRY_RUN", "value": "true" }
+      ],
+      "secrets": [
+        { "name": "NAUKRI_EMAIL_ME", "valueFrom": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/naukri/email_me" },
+        { "name": "NAUKRI_PASSWORD_ME", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:naukri/password_me" },
+        { "name": "GROQ_API_KEY", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:naukri/groq" },
+        { "name": "API_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:naukri/api_token" },
+        { "name": "CONFIG_YAML_B64", "valueFrom": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/naukri/config_yaml_b64" },
+        { "name": "PROFILE_DATA_B64_ME", "valueFrom": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/naukri/profile_data_b64_me" }
+      ],
+      "healthCheck": {
+        "command": ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4)\""],
+        "interval": 60, "timeout": 5, "retries": 3, "startPeriod": 30
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": { "awslogs-group": "/ecs/naukri-agent", "awslogs-region": "REGION", "awslogs-stream-prefix": "agent" }
+      },
+      "linuxParameters": { "sharedMemorySize": 512 }
+    }
+  ]
+}

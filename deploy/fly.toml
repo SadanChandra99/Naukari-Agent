@@ -1,0 +1,33 @@
+# fly launch --no-deploy --copy-config -c deploy/fly.toml
+# fly volumes create agent_data --size 1 --region bom
+# fly secrets set NAUKRI_EMAIL_ME=... NAUKRI_PASSWORD_ME=... GROQ_API_KEY=... API_TOKEN=... \
+#     CONFIG_YAML_B64="$(base64 -i config/config.yaml)" PROFILE_DATA_B64_ME="$(base64 -i config/profiles/me/profile_data.yaml)" \
+#     RESUME_B64_ME="$(base64 -i config/resumes/me.pdf)"
+# fly deploy -c deploy/fly.toml --dockerfile Dockerfile
+app = "naukri-agent-CHANGEME"
+primary_region = "bom"
+
+[env]
+  APP_ENV = "cloud"
+  LLM_PROVIDER = "groq"
+  NA_SEARCH__DRY_RUN = "true"       # set to "false" after a clean dry run
+
+[mounts]
+  source = "agent_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"         # the scheduler must stay alive
+  auto_start_machines = false
+  min_machines_running = 1
+  [[http_service.checks]]
+    path = "/health"
+    interval = "60s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"                     # Chromium needs ~1GB
