@@ -31,6 +31,28 @@ SELECTORS: dict[str, list[str]] = {
     "otp": ["input[placeholder*='OTP' i]", "input[name*='otp' i]", "text=Enter OTP", "text=Verify OTP"],
     "access_denied": ["text=Access Denied", "text=You have been blocked", "text=Too many requests"],
 
+    # ---------------- registration / profile building (best-effort; tune after a headed run) ----------------
+    "reg_url_hint": ["a:has-text('Register')", "a[href*='registration']"],
+    "reg_name": ["input#name", "input[placeholder*='full name' i]", "input[name='name']"],
+    "reg_email": ["input#email", "input[placeholder*='email' i]", "input[type='email']"],
+    "reg_password": ["input#password", "input[type='password']"],
+    "reg_mobile": ["input#mobile", "input[placeholder*='mobile' i]", "input[type='tel']"],
+    "reg_experienced": ["div:has-text(\"I'm experienced\")", "text=I'm experienced", "[data-value='experienced']"],
+    "reg_resume_input": ["input[type='file']"],
+    "reg_submit": ["button:has-text('Register now')", "button:has-text('Register')", "button[type='submit']"],
+    "emp_add": ["#lazyEmployment span.add", "#lazyEmployment .addBtn", "#lazyEmployment a:has-text('Add employment')", "a:has-text('Add employment')"],
+    "emp_designation": ["input#designationSugg", "input[placeholder*='designation' i]"],
+    "emp_company": ["input#organizationSugg", "input[placeholder*='organization' i]", "input[placeholder*='company' i]"],
+    "emp_current_yes": ["label:has-text('Yes')", "input[value='true'] + label"],
+    "emp_description": ["textarea#description", "textarea[name='description']", "textarea"],
+    "emp_save": ["button:has-text('Save')", "button[type='submit']"],
+    "edu_add": ["#lazyEducation span.add", "#lazyEducation a:has-text('Add education')", "a:has-text('Add education')"],
+    "edu_degree": ["input#degreeSugg", "input[placeholder*='degree' i]"],
+    "edu_institute": ["input#instituteSugg", "input[placeholder*='institute' i]", "input[placeholder*='university' i]"],
+    "edu_year": ["input[placeholder*='passing' i]", "input[name*='year' i]"],
+    "edu_save": ["button:has-text('Save')", "button[type='submit']"],
+    "profile_strength": ["[class*='progress' i] [class*='percent' i]", "span.progress-text", "[class*='profile-completion' i]"],
+
     # ---------------- profile page ----------------
     "headline_edit_icon": ["#lazyResumeHead span.edit.icon[aria-label*='headline' i]", "#lazyResumeHead span.edit.icon", "#lazyResumeHead .edit", "div.resumeHeadline span.edit"],
     "headline_textarea": ["textarea#resumeHeadlineTxt", "textarea[name='resumeHeadline']", "#resumeHeadlineForm textarea"],

@@ -268,20 +268,28 @@ class JobSearcher:
         return parse_cards(await page.content(), source)
 
     async def fetch_listings(self, page: Page, cfg: SearchCfg, data: ProfileData) -> list[JobPosting]:
-        found: dict[str, JobPosting] = {}
+        per_kw: list[list[JobPosting]] = []
         locations = cfg.locations or [data.location]
         for kw in cfg.keywords or [data.current_role]:
-            for loc in locations[:3]:
+            bucket: dict[str, JobPosting] = {}
+            for loc in locations:
                 for pg in range(1, cfg.results_pages + 1):
                     url = build_search_url(kw, loc, cfg, data, pg)
                     try:
                         for j in await self._snapshot_cards(page, url, "search"):
-                            found.setdefault(j.job_id, j)
+                            bucket.setdefault(j.job_id, j)
                     except Exception as e:  # noqa: BLE001 - a bad keyword page must not abort the run
                         if type(e).__name__ == "BlockedError":
                             raise
                         log.warning("search page failed (%s): %s", url, e)
                     await human_pause(self.bc, 1.5)
+            per_kw.append(list(bucket.values()))
+        # Round-robin across keywords so the per-run evaluation cap cannot be used up by the first keyword alone.
+        found: dict[str, JobPosting] = {}
+        for i in range(max((len(b) for b in per_kw), default=0)):
+            for b in per_kw:
+                if i < len(b):
+                    found.setdefault(b[i].job_id, b[i])
         if cfg.use_recommended:
             try:
                 for j in await self._snapshot_cards(page, RECOMMENDED_URL, "recommended"):

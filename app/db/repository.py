@@ -22,7 +22,19 @@ class Repository:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")  # other processes (agents, dashboard) may hold the write lock briefly
             self._conn.executescript(m.SCHEMA)
+            self._migrate()
+
+    def _migrate(self) -> None:
+        """Versioned migrations: append to db.models.MIGRATIONS (never edit old entries)."""
+        self._conn.execute("CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)")
+        row = self._conn.execute("SELECT MAX(v) FROM schema_version").fetchone()
+        current = row[0] or 0
+        for version, sql in m.MIGRATIONS:
+            if version > current:
+                self._conn.executescript(sql)
+                self._conn.execute("INSERT INTO schema_version(v) VALUES(?)", (version,))
 
     # ---- plumbing --------------------------------------------------------- #
     def _now(self) -> str:
@@ -123,6 +135,29 @@ class Repository:
 
     def list_runs(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM run_log ORDER BY id DESC LIMIT ?", (limit,))
+
+    # ---- web UI: runs + stats --------------------------------------------- #
+    def insert_run(self, rid: str, profile: str, kind: str, dry_run: bool, status: str) -> None:
+        self._run("INSERT OR REPLACE INTO runs(id,profile,kind,dry_run,status,started_at) VALUES(?,?,?,?,?,?)",
+                  (rid, profile, kind, int(dry_run), status, self._now()))
+
+    def update_run(self, rid: str, status: str, detail: str = "", finished: bool = False) -> None:
+        self._run("UPDATE runs SET status=?, detail=?, finished_at=COALESCE(?,finished_at) WHERE id=?",
+                  (status, detail[:2000], self._now() if finished else None, rid))
+
+    def list_run_rows(self, profile: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if profile:
+            return self._all("SELECT * FROM runs WHERE profile=? ORDER BY started_at DESC LIMIT ?", (profile, limit))
+        return self._all("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (limit,))
+
+    def profile_stats(self, profile: str) -> dict[str, Any]:
+        by = {r["status"]: r["c"] for r in self._all("SELECT status, COUNT(*) c FROM jobs WHERE profile=? GROUP BY status", (profile,))}
+        reasons = self._all("SELECT reason, COUNT(*) c FROM jobs WHERE profile=? AND status='skipped' GROUP BY reason "
+                            "ORDER BY c DESC LIMIT 8", (profile,))
+        last = self._all("SELECT kind,status,detail,created_at FROM run_log WHERE profile=? ORDER BY id DESC LIMIT 1", (profile,))
+        return {"applied_today": self.count_applied_today(profile), "applied_total": by.get("applied", 0),
+                "queued": by.get("queued", 0), "skipped": by.get("skipped", 0), "failed": by.get("failed", 0),
+                "needs_review": by.get("needs_review", 0), "skip_reasons": reasons, "last_run": last[0] if last else None}
 
     # ---- key/value (rotation index, circuit breaker state) ----------------- #
     def kv_get(self, key: str, default: str | None = None) -> str | None:

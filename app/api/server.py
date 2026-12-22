@@ -61,16 +61,16 @@ def create_app(settings: Settings, scheduler: AgentScheduler, repo: Repository, 
 
     @app.post("/agent/reset-breaker", dependencies=protected)
     async def reset_breaker() -> dict:
-        scheduler.agent.breaker.reset()
+        [scheduler.agent.breaker_for(p).reset() for p in scheduler.profiles]
         return scheduler.status()
 
     @app.post("/run", dependencies=protected)
     async def run_now(bg: BackgroundTasks, kind: Literal["update", "search", "apply", "cycle", "all"] = "all",
                       profile: str | None = None) -> dict:
-        if scheduler._lock.locked():
-            raise HTTPException(409, "a run is already in progress")
         if profile:
             settings.get_profile(profile)  # validates
+        if scheduler.is_busy(profile or scheduler.profiles[0]):
+            raise HTTPException(409, "a run is already in progress for this profile")
         bg.add_task(scheduler.run_now, kind, profile)
         return {"accepted": True, "kind": kind, "profile": profile or scheduler.profiles[0]}
 

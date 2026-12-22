@@ -1,41 +1,48 @@
-# Agent only (use a hosted free LLM):          docker compose up -d --build
-# Agent + local Ollama (fully offline LLM):     docker compose --profile ollama up -d --build
-#                                               ./scripts/pull_model.sh llama3.1:8b
+# Works with Docker and Podman (podman compose up -d --build).
+#   1. cp .env.example .env   and fill in NAUKRI_EMAIL_* / NAUKRI_PASSWORD_*   (never baked into the image)
+#   2. config/config.yaml, config/profiles/*, config/resumes/* are MOUNTED from this folder (your existing config)
+#   3. docker compose up -d --build        ->   web UI: http://localhost:8742 (access token = API_TOKEN in .env)   live browser: http://localhost:6080/vnc.html?autoconnect=1&resize=scale
+#   First start downloads the Ollama model (a few GB, once). Watch:  docker compose logs -f
 services:
   agent:
     build: .
     restart: unless-stopped
+    user: "0:0"                               # root inside the container so the mounted ./data is writable on Docker, Podman and macOS/Windows VMs
     env_file: .env
     environment:
-      APP_ENV: ${APP_ENV:-cloud}
+      APP_ENV: cloud                          # headless Chromium (no display in a container)
       CONFIG_FILE: /app/config/config.yaml
       NA_STORAGE__DATA_DIR: /data
-      NA_BROWSER__HEADLESS: "true"            # no display inside a container
-      NA_API__ENABLED: "true"
-      NA_API__HOST: 0.0.0.0
-      # Point at the bundled Ollama service when it is running (harmless otherwise):
-      NA_LLM__OLLAMA__BASE_URL: ${OLLAMA_URL:-http://ollama:11434}
+      VNC: "1"                                # virtual screen + noVNC so you can WATCH the browser (http://localhost:6080)
+      VNC_PASSWORD: ${VNC_PASSWORD:-}          # set in .env to password-protect the live view
+      DISPLAY: ":99"
+      NA_BROWSER__HEADLESS: "false"           # real (headed) Chromium on the virtual screen, like on your Mac
+      NA_API__ENABLED: "false"                # the dashboard below replaces the token API
+      NA_LLM__PROVIDER: ollama
+      NA_LLM__OLLAMA__BASE_URL: ${OLLAMA_URL:-http://ollama:11434}   # set OLLAMA_URL=http://host.containers.internal:11434 (podman) / host.docker.internal (docker) to reuse Ollama installed on the host
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "8000"
+      API_TOKEN: ${API_TOKEN:?set API_TOKEN in .env (any long random string)}   # the UI asks for this once
+      CORS_ORIGINS: ""                        # UI is served by the backend itself: same origin
     volumes:
-      - ./config:/app/config                   # config.yaml, profiles/, resumes/
-      - agent-data:/data                       # SQLite DB, per-profile cookies, logs
+      - ./config:/app/config                  # config.yaml, profiles/, resumes/ (your existing setup)
+      - ./data:/data                          # SQLite DB, saved Naukri sessions, logs (survives rebuilds)
     ports:
-      - "127.0.0.1:8080:8080"                  # control API (token protected); remove to hide
-    shm_size: "1gb"                            # Chromium needs more than the 64MB default
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_HOST_PORT:-8742}:8000"   # web UI + API
+      - "${DASHBOARD_BIND:-127.0.0.1}:${VNC_HOST_PORT:-6080}:6080"       # live browser view (noVNC)   # dashboard. Use DASHBOARD_BIND=0.0.0.0 to reach it from other machines
+    shm_size: "1gb"                           # Chromium needs more than the 64MB default
 
   ollama:
-    profiles: ["ollama"]
+    profiles: ["ollama"]                     # docker compose --profile ollama up -d  (needs ~6 GB RAM for the 8b model)
     image: ollama/ollama:latest
     restart: unless-stopped
+    environment:
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+    entrypoint: ["/bin/sh", "-c", "ollama serve & sleep 6; ollama pull $$OLLAMA_MODEL; wait"]
     volumes:
-      - ollama-models:/root/.ollama            # downloaded models persist here
-    ports:
-      - "127.0.0.1:11434:11434"
+      - ollama-models:/root/.ollama           # downloaded models persist here
     # GPU (optional, needs NVIDIA container toolkit):
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+    # deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu]}]}}}
 
 volumes:
-  agent-data:
   ollama-models:

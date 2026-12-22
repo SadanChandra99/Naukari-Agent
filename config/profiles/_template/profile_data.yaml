@@ -1,0 +1,19 @@
+# Template for new users (the UI and scripts/add_user.py copy this). Anything left out uses the defaults below.
+name: Your Name
+email: you@example.com
+phone: "9999999999"
+total_experience_years: 0
+current_ctc_lpa: 15          # default
+expected_ctc_lpa: 15         # default = same as current
+notice_period_days: 0        # default: immediate joiner
+serving_notice: false
+location: Hyderabad
+preferred_locations: [Hyderabad]
+current_company: ""
+current_role: ""
+willing_to_relocate: true
+skills:
+  - {name: Python, years: 1}
+education:
+  - {degree: B.Tech, field: Computer Science}
+custom_answers: []

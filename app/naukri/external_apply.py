@@ -2,14 +2,14 @@
 
 Best-effort generic form filler (works well for single/multi-step forms like Greenhouse, Lever, Ashby, SmartRecruiters,
 Zoho Recruit, custom career pages). It deliberately STOPS (status needs_review, job URL logged + notification) when:
-  * the site requires an account / login / password (it never creates accounts for you),
+  * the site requires an account / login / password and offers no 'Continue with Google' (it never creates
+    password accounts; with Google SSO it signs in using the Google account already logged in to this browser),
   * a CAPTCHA appears (headed mode: waits for you to solve it),
   * a required field cannot be answered truthfully from your profile data or the LLM,
   * no success confirmation is seen (it never claims "applied" without one).
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -123,14 +123,26 @@ class ExternalApplier:
     async def fill_and_submit(self, page: Page, job: JobPosting, data: ProfileData, profile: str,
                               resume_path: str) -> ExternalResult:
         url = page.url
+        tried_google = False
+        self._active = page
         for step in range(1, MAX_STEPS + 1):
             url = page.url
             if await self._success(page):
                 return ExternalResult(m.APPLIED, f"company site: submitted ({step - 1} step(s))", url)
+            fields = await page.evaluate(EXTRACT_JS)
+            # Login wall (password box, or no fillable fields) + a Google button -> sign in with Google, then carry on.
+            if not tried_google and (not fields or await page.locator("input[type='password']:visible").count()):
+                btn = await self._google_button(page)
+                if btn is not None:
+                    tried_google = True
+                    err = await self._google_sso(page, btn, data)
+                    if err:
+                        return await self._needs_review(job, page.url, err)
+                    page = self._active
+                    continue
             if (stop := await self._blocker(page)):
                 return await self._needs_review(job, url, stop)
 
-            fields = await page.evaluate(EXTRACT_JS)
             if not fields:  # landing page: click an Apply link/button to reach the form
                 if await self._click_apply_entry(page):
                     await page.wait_for_timeout(3000)
@@ -170,6 +182,77 @@ class ExternalApplier:
         pw = await page.locator("input[type='password']:visible").count()
         if pw:
             return "company site requires an account / login (agent does not create accounts)"
+        return ""
+
+    # ---- Google sign-in ("Continue with Google") ------------------------------------------- #
+    GOOGLE_RX = re.compile(r"(sign|log)[\s-]*(in|up)\s+with\s+google|continue\s+with\s+google|use\s+(my\s+)?google|^\s*google\s*$", re.I)
+
+    async def _google_button(self, page: Page):
+        for role in ("button", "link"):
+            loc = page.get_by_role(role, name=self.GOOGLE_RX)
+            if await loc.count():
+                return loc.first
+        alt = page.locator("[aria-label*='Google' i]:visible, [data-provider='google']:visible, a[href*='accounts.google.com']:visible, "
+                           "button:has-text('Google'):visible").first
+        return alt if await alt.count() else None
+
+    async def _google_sso(self, page: Page, btn, data: ProfileData) -> str:
+        """Click 'Continue with Google' and pick the profile's Google account. Returns '' on success, else the reason.
+        It NEVER types a Google password: the Google account must already be signed in in this browser (log in to Google
+        once in the headed browser; the session is saved with the Naukri cookies). If Google asks for a password / 2-step
+        verification, headed mode waits for you to finish it; headless gives up and flags the job for review."""
+        email = (data.email or "").lower()
+        ctx = page.context
+        before = set(ctx.pages)
+        try:
+            async with ctx.expect_page(timeout=6000) as pi:
+                await btn.click(timeout=8000)
+            gp = await pi.value
+        except Exception:  # noqa: BLE001 - same-tab redirect to Google
+            await page.wait_for_timeout(2500)
+            new = [p for p in ctx.pages if p not in before]
+            gp = new[0] if new else page
+        try:
+            await gp.wait_for_load_state("domcontentloaded", timeout=20000)
+            await gp.wait_for_timeout(2000)
+            for _ in range(6):
+                if "google.com" not in gp.url:
+                    break
+                # account chooser: click the tile for this profile's email
+                tile = gp.locator(f"[data-identifier='{email}' i], [data-email='{email}' i]").first if email else None
+                if tile is not None and await tile.count():
+                    await tile.click(timeout=6000)
+                    await gp.wait_for_timeout(2500)
+                    continue
+                # consent / continue screens
+                cont = gp.get_by_role("button", name=re.compile(r"^\s*(continue|allow|next|confirm|yes)\s*$", re.I))
+                if await cont.count() and not await gp.locator("input[type='password']:visible, input[type='email']:visible").count():
+                    await cont.first.click(timeout=6000)
+                    await gp.wait_for_timeout(2500)
+                    continue
+                # needs a password / 2FA / new login: only a human can do that
+                if await gp.locator("input[type='password']:visible, input[type='email']:visible, #totpPname, #challenge").count():
+                    if self.headless:
+                        return "Google needs you to sign in first (log in to Google once in the headed browser)"
+                    log.warning("Google sign-in needs you (password / 2-step); waiting up to %ss", self.challenge_wait)
+                    try:
+                        await gp.wait_for_url(lambda u: "google.com" not in u, timeout=self.challenge_wait * 1000)
+                    except Exception:  # noqa: BLE001
+                        return "Google sign-in was not completed in time"
+                    break
+                await gp.wait_for_timeout(2000)
+            else:
+                return "could not get through the Google account chooser"
+        except Exception as e:  # noqa: BLE001
+            return f"Google sign-in failed: {type(e).__name__}"
+        # popup flow: the popup closes and the original page continues; redirect flow: gp is the page itself
+        if gp is not page and not gp.is_closed():
+            try:
+                await gp.wait_for_event("close", timeout=15000)
+            except Exception:  # noqa: BLE001
+                pass
+        self._active = gp if (gp is page) else page
+        await self._active.wait_for_timeout(3500)
         return ""
 
     async def _click_apply_entry(self, page: Page) -> bool:

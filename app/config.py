@@ -11,6 +11,7 @@ names the environment variable to read them from.
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import os
 import re
@@ -18,10 +19,14 @@ from pathlib import Path
 from typing import Any, Literal, Mapping
 
 import yaml
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.errors import ConfigError
+
+
+# Per-run override set by the web API's run manager: True = force dry-run, False = live (still subject to approval).
+RUN_DRY_RUN: contextvars.ContextVar[bool | None] = contextvars.ContextVar("run_dry_run", default=None)
 
 
 class _Base(BaseModel):
@@ -106,6 +111,7 @@ class SearchCfg(_Base):
     use_recommended: bool = True
     use_nvites: bool = True  # apply to recruiter invitations (NVites) that pass your hard filters
     apply_on_company_site: bool = True  # follow 'Apply on company site' and fill the employer's form (best effort)
+    external_exclude_companies: list[str] = ["Accenture"]  # never apply on these companies' own sites
     use_early_access: bool = True  # also scan Naukri's 'Early access roles' and share interest in matching ones
     delay_between_applications_seconds: list[int] = [20, 60]
     dry_run: bool = True
@@ -155,8 +161,8 @@ class QACfg(_Base):
     use_llm: bool = True
     min_confidence: float = Field(0.6, ge=0, le=1)
     # skip_job | use_default | pause_and_notify
-    unanswerable_policy: Literal["skip_job", "use_default", "pause_and_notify"] = "skip_job"
-    # Used by use_default. Keys: text, number, textarea, yes_no. Missing key -> skip job.
+    unanswerable_policy: Literal["skip_job", "use_default", "pause_and_notify"] = "use_default"  # never skip a job over a question
+    # Used by use_default. Keys: text, number, textarea, yes_no (merged over built-in defaults; a question is never left blank).
     default_answers: dict[str, str] = {}
     share_contact_with_llm: bool = False  # send email/phone to the LLM? (off by default)
     wait_for_manual_seconds: int = 300  # headed mode only, for pause_and_notify
@@ -231,6 +237,25 @@ class StorageCfg(_Base):
     log_backups: int = 5
 
 
+class RuntimeCfg(_Base):
+    max_parallel_profiles: int = Field(3, ge=1, le=20)  # browsers running at the same time (RAM + Naukri rate-limit guard)
+
+
+class OnboardingCfg(_Base):
+    """CV drop-folder -> new user -> Naukri profile. See app/onboarding/."""
+    inbox_dir: str = "config/resumes/inbox"
+    processed_dir: str = "config/resumes/processed"
+    poll_seconds: int = Field(30, ge=2)
+    stable_seconds: int = Field(5, ge=1)  # a file must stop changing this long before it is processed
+    auto_approve: bool = False  # new users start applying live right away (default: dry-run until approved: true)
+    search_locations: list[str] = ["Hyderabad", "Bengaluru", "Pune", "Chennai"]  # first = primary; written to the user's overrides.yaml
+    use_llm: bool = True  # let the configured LLM refine roles/education (grounded in the CV text)
+    naukri_login: bool = True  # after extraction, log in with the user's credentials
+    populate_profile: bool = True  # fill EMPTY Naukri profile sections from the CV (never overwrites existing text)
+    register_if_missing: bool = False  # try Naukri registration when login fails (OTP/CAPTCHA still need a human)
+    spawn_agents: bool = True  # watch mode: start the always-on agent for each onboarded user (dry-run until approved)
+
+
 # --------------------------------------------------------------------------- #
 # Profiles
 # --------------------------------------------------------------------------- #
@@ -245,6 +270,8 @@ class ProfileCfg(_Base):
     skills_file: str = ""  # optional extra skills: one per line, "name" or "name: years"
     search: dict[str, Any] = {}  # per-profile overrides merged over the global `search`
     profile_update: dict[str, Any] = {}  # same for `profile_update`
+    approved: bool = True  # onboarded users start False: applications stay dry-run until the owner sets `approved: true`
+    folder: str = ""  # per-user folder (config/profiles/<name>); may hold a .env with NAUKRI_EMAIL / NAUKRI_PASSWORD
 
     def _env_suffix(self) -> str:
         return re.sub(r"[^A-Za-z0-9]+", "_", self.name).upper()
@@ -265,6 +292,9 @@ class Education(_Base):
     year: int | None = None
 
 
+DEFAULT_CTC_LPA = 15.0
+
+
 class CustomAnswer(_Base):
     match: str  # regex matched (case-insensitive) against the question
     answer: str
@@ -275,18 +305,20 @@ class ProfileData(_Base):
     email: str = ""
     phone: str = ""
     total_experience_years: float
-    current_ctc_lpa: float
-    expected_ctc_lpa: float
-    notice_period_days: int
+    # Defaults (when a profile does not say otherwise): current CTC 15 LPA, expected = current, immediate joiner,
+    # open to relocation, based in / searching Hyderabad. Override per profile in profile_data.yaml.
+    current_ctc_lpa: float = DEFAULT_CTC_LPA
+    expected_ctc_lpa: float = 0  # 0/unset -> same as current CTC
+    notice_period_days: int | None = 0  # 0 = immediate joiner (null/unset is treated the same)
     serving_notice: bool = False
-    location: str
+    location: str = "Hyderabad"
     preferred_locations: list[str] = []
     skills: list[SkillExp] = []
     education: list[Education] = []
     current_company: str = ""
     current_role: str = ""
-    willing_to_relocate: bool = False
-    # True = answer CTC questions with the values above even if they are 0 (explicit owner choice).
+    willing_to_relocate: bool = True
+    # (legacy, now ignored: CTC questions are always answered) True = answer CTC questions with the values above even if they are 0 (explicit owner choice).
     answer_ctc_even_if_zero: bool = False
     links: dict[str, str] = {}  # e.g. linkedin / github / portfolio, used on company-site forms
     current_job_description: str = ""  # text for the current-job 'Job profile' (loaded from current_job_description.txt if present)
@@ -304,6 +336,21 @@ class ProfileData(_Base):
                 return s.years
         return None
 
+    @model_validator(mode="after")
+    def _defaults(self) -> "ProfileData":
+        if not self.current_ctc_lpa or self.current_ctc_lpa < 0:
+            self.current_ctc_lpa = DEFAULT_CTC_LPA
+        if not self.expected_ctc_lpa or self.expected_ctc_lpa < 0:
+            self.expected_ctc_lpa = self.current_ctc_lpa
+        if self.notice_period_days is None:
+            self.notice_period_days = 0
+        return self
+
+    def defaulted_fields(self) -> list[str]:
+        """Owner-only facts the profile did not set explicitly (a default is being used)."""
+        keys = ("current_ctc_lpa", "expected_ctc_lpa", "notice_period_days", "willing_to_relocate")
+        return [k for k in keys if k not in self.model_fields_set]
+
     def llm_context(self, include_contact: bool = False) -> dict[str, Any]:
         d = self.model_dump(exclude={"custom_answers"})
         if not include_contact:
@@ -320,7 +367,10 @@ class Settings(_Base):
     active_profile: str = ""
     context_file: str = "CONTEXT.md"  # standing requirements read at startup (brief is fed to the LLM)
     context_max_chars: int = Field(2500, ge=200)
+    profiles_dir: str = "config/profiles"  # every sub-folder here is a user (folder name = user name)
     profiles: list[ProfileCfg] = []
+    onboarding: OnboardingCfg = OnboardingCfg()
+    runtime: RuntimeCfg = RuntimeCfg()
     schedule: ScheduleCfg = ScheduleCfg()
     search: SearchCfg = SearchCfg()
     profile_update: ProfileUpdateCfg = ProfileUpdateCfg()
@@ -335,8 +385,8 @@ class Settings(_Base):
 
     @model_validator(mode="after")
     def _post(self) -> "Settings":
-        if self.app_env == "cloud":
-            self.browser.headless = True  # no display in the cloud
+        if self.app_env == "cloud" and os.environ.get("VNC") != "1":
+            self.browser.headless = True  # no display in the cloud (unless the container runs a virtual screen: VNC=1)
         data_dir = Path(self.storage.data_dir)
         if not self.storage.db_path:
             self.storage.db_path = str(data_dir / "naukri_agent.db")
@@ -369,15 +419,35 @@ class Settings(_Base):
 
     def credentials(self, profile: ProfileCfg) -> tuple[str, str]:
         sfx = profile._env_suffix()
-        email = profile.email or os.environ.get(profile.email_env or f"NAUKRI_EMAIL_{sfx}", "")
+        local: dict[str, str | None] = {}
+        if profile.folder and (Path(profile.folder) / ".env").is_file():
+            local = dotenv_values(Path(profile.folder) / ".env")
+        email = profile.email or os.environ.get(profile.email_env or f"NAUKRI_EMAIL_{sfx}", "") or local.get("NAUKRI_EMAIL") or ""
         pw_env = profile.password_env or f"NAUKRI_PASSWORD_{sfx}"
-        password = os.environ.get(pw_env, "")
+        password = os.environ.get(pw_env, "") or local.get("NAUKRI_PASSWORD") or ""
         if not email or not password:
-            raise ConfigError(f"missing credentials for profile '{profile.name}': set email and env var {pw_env}")
+            raise ConfigError(f"missing credentials for profile '{profile.name}': set {pw_env} in .env, or NAUKRI_EMAIL / NAUKRI_PASSWORD in {profile.folder or 'its folder'}/.env")
         return email, password
 
     def effective_search(self, profile: ProfileCfg) -> SearchCfg:
-        return SearchCfg(**deep_merge(self.search.model_dump(), profile.search))
+        merged = deep_merge(self.search.model_dump(), profile.search)
+        override = RUN_DRY_RUN.get()
+        if override is not None:
+            merged["dry_run"] = override
+        if not self.apply_allowed(profile):
+            merged["dry_run"] = True  # the approval gate always wins
+        return SearchCfg(**merged)
+
+    def apply_allowed(self, profile: ProfileCfg) -> bool:
+        """Approval gate: unapproved profiles, or profile data that still has TODO(user) placeholders, never submit."""
+        approved = profile.approved
+        ov = Path(profile.folder) / "overrides.yaml" if profile.folder else None
+        if ov and ov.is_file():  # re-read live so approving a user needs no restart
+            approved = bool((yaml.safe_load(ov.read_text(encoding="utf-8")) or {}).get("approved", approved))
+        if not approved:
+            return False
+        path = self.profile_data_path(profile)
+        return not (path.exists() and "TODO(user)" in path.read_text(encoding="utf-8"))
 
     def effective_update(self, profile: ProfileCfg) -> ProfileUpdateCfg:
         return ProfileUpdateCfg(**deep_merge(self.profile_update.model_dump(), profile.profile_update))
@@ -459,6 +529,51 @@ def apply_env_overrides(data: dict[str, Any], env: Mapping[str, str]) -> dict[st
     return data
 
 
+_RESUME_EXTS = (".pdf", ".docx", ".doc")
+
+
+def discover_profiles(root: Path, explicit: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Folder-per-user: every sub-folder of `root` with a profile_data.yaml (or a resume) is a profile named after the folder.
+
+    Folder layout (all optional except profile_data.yaml):
+        <root>/<user>/profile_data.yaml      answers + matching data
+        <root>/<user>/<anything>.pdf|docx    the resume (first match; `resume.*` preferred)
+        <root>/<user>/overrides.yaml         per-user `search:` / `profile_update:` / `enabled:` / `skills_file:` ...
+        <root>/<user>/.env                   NAUKRI_EMAIL=... NAUKRI_PASSWORD=...
+    Entries in config.yaml `profiles:` with the same name win field-by-field over what is discovered.
+    Folders starting with '.' or '_' are ignored (use `_template`).
+    """
+    by_name = {p["name"]: dict(p) for p in explicit if isinstance(p, dict) and "name" in p}
+    order = [p["name"] for p in explicit if isinstance(p, dict) and "name" in p]
+    if root.is_dir():
+        for d in sorted(root.iterdir(), key=lambda x: x.name.lower()):
+            if not d.is_dir() or d.name[0] in "._":
+                continue
+            resumes = sorted((f for f in d.iterdir() if f.suffix.lower() in _RESUME_EXTS and not f.name.startswith(".")),
+                             key=lambda f: (f.stem.lower() != "resume", f.name.lower()))
+            if not (d / "profile_data.yaml").exists() and not resumes:
+                continue
+            found: dict[str, Any] = {"name": d.name, "folder": str(d)}
+            if (d / "profile_data.yaml").exists():
+                found["profile_data_path"] = str(d / "profile_data.yaml")
+            if resumes:
+                found["resume_path"] = str(resumes[0])
+            ov = d / "overrides.yaml"
+            if ov.exists():
+                found = deep_merge(found, yaml.safe_load(ov.read_text(encoding="utf-8")) or {})
+            found["name"] = d.name
+            if d.name in by_name:
+                merged = deep_merge(found, {k: v for k, v in by_name[d.name].items() if v not in ("", None)})
+                by_name[d.name] = merged
+            else:
+                by_name[d.name] = found
+                order.append(d.name)
+    for n, p in by_name.items():  # explicit-only profiles still get their default folder (for the credentials .env)
+        if not p.get("folder") and (root / n).is_dir():
+            p["folder"] = str(root / n)
+    return [by_name[n] for n in order]
+
+
 def load_settings(path: str | os.PathLike[str] | None = None, env: Mapping[str, str] | None = None) -> Settings:
     load_dotenv(override=False)  # real env vars win over .env
     env = env if env is not None else os.environ
@@ -474,6 +589,7 @@ def load_settings(path: str | os.PathLike[str] | None = None, env: Mapping[str, 
     raw = deep_merge(raw, envs.get(app_env, {}) or {})
     raw["app_env"] = app_env
     raw = apply_env_overrides(raw, env)
+    raw["profiles"] = discover_profiles(Path(str(raw.get("profiles_dir") or "config/profiles")), raw.get("profiles") or [])
     try:
         s = Settings(**raw)
     except Exception as e:  # pydantic ValidationError -> friendly

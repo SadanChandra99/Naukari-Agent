@@ -15,7 +15,169 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 
 ---
 
+## Quick start (web UI) - two commands
+
+```bash
+./start-backend.sh      # terminal 1: installs everything on first run, then starts the API on http://127.0.0.1:8742
+./start-frontend.sh     # terminal 2: starts the UI; open http://localhost:5742 (the access token is pre-filled)
+```
+Then in the browser: **Add user** (upload a CV or type the details) -> enter the Naukri login -> pick CTC, notice period and
+locations -> **Run**: tick several users to run them at the same time, start in **dry-run**, and switch to **LIVE** only when you
+are happy (you must approve the user and type `LIVE`). Details, screenshots placeholders, architecture and troubleshooting:
+**[docs/UI.md](docs/UI.md)**. `./start-frontend.sh --build` builds the UI once so the backend serves everything on one port.
+
 > **Step-by-step guide (Ollama install, API keys, local run, Docker, every cloud): [docs/SETUP.md](docs/SETUP.md)**
+
+## Beginner guide: run it step by step (Windows, macOS, Linux)
+
+No coding, Claude or AI account is needed. The "AI" part is **Ollama**, a free program that runs on your own computer;
+the agent starts it and downloads the model by itself.
+
+### Step 0: what you need
+- A computer with **8 GB RAM or more** (4 GB works with a smaller model) and ~10 GB free disk.
+- **Python 3.11, 3.12 or 3.13**. Download it from https://www.python.org/downloads/.
+  On Windows tick **"Add python.exe to PATH"** in the installer. Check with: `python --version`.
+- Your **Naukri email and password**, your **resume** (PDF or DOCX) and about 10 minutes.
+
+### Step 1: get the project
+Copy the project folder to your computer (or `git clone` it), then open a terminal **inside that folder**:
+- Windows: open the folder in File Explorer, click the address bar, type `powershell`, press Enter.
+- macOS: right-click the folder, "New Terminal at Folder".
+
+### Step 2: one-command setup
+```
+python scripts/setup.py
+```
+(on macOS/Linux you may need `python3`). Answer `Y` when asked. It will, in order:
+1. create a private Python environment in `.venv`, 2. install the packages, 3. install the Chromium browser,
+4. create `config/config.yaml` and `.env`, 5. **install Ollama and download an AI model that fits your RAM**
+(a few GB, one time; use `--no-ollama` to skip it).
+
+### Step 3: put in your Naukri login
+Open the file **`.env`** in Notepad / any editor and fill in (no quotes, no spaces):
+```
+NAUKRI_EMAIL_ME=your_email@example.com
+NAUKRI_PASSWORD_ME=your_password
+```
+For a second person use `NAUKRI_EMAIL_FRIEND=` and `NAUKRI_PASSWORD_FRIEND=` (see "Add a friend's profile" below).
+`.env` is private: never share it or commit it.
+
+### Step 4: put in your details and resume
+1. Copy your resume into **`config/resumes/`** (for example `config/resumes/me.pdf`).
+2. Open **`config/profiles/me/profile_data.yaml`** and fill in your real details: name, experience, current/expected CTC,
+   notice period, location, skills with years. The agent answers Naukri's chatbot questions **only** from this file.
+3. Open **`config/config.yaml`** and set under `profiles:` the `resume_path` (your resume's file name) and under `search:`
+   your job titles (`keywords`), `locations`, `experience_min/max` and `salary_min_lpa`.
+
+### Step 5: check, test, then run for real
+Use the Python inside `.venv` (Windows: `.venv\Scripts\python`, macOS/Linux: `.venv/bin/python`):
+```
+.venv\Scripts\python -m app --check                              # 1. validates your files
+.venv\Scripts\python -m app --once all --dry-run --headed --force # 2. test: browser opens, NOTHING is submitted
+.venv\Scripts\python -m app --once all --live --force             # 3. REAL: updates profile, applies, shares interest in early-access roles
+```
+The first time, Naukri may show an OTP or CAPTCHA: solve it in the browser window; the session is then saved.
+Results: the console log, the `data/logs` folder, and Naukri's own page https://www.naukri.com/myapply/historypage.
+
+### Step 6: confirm the applications really went through
+```
+.venv\Scripts\python scripts/verify_applied.py me          # add more profile names to check several
+```
+It compares what the agent recorded as applied with Naukri's Applies page and lists anything it cannot find.
+
+### Many users: one folder per person
+Every sub-folder of `config/profiles/` is a user, and the **folder name is the user name** (use it with `--profile <name>`).
+No `config.yaml` edit is needed.
+
+```bash
+python scripts/add_user.py ~/Downloads/Jane_Doe_CV.pdf --email jane@x.com --password '...'   # name is read from the CV
+# -> config/profiles/Jane_Doe/{resume.pdf, profile_data.yaml, .env}
+# edit profile_data.yaml (truthfully), optionally add overrides.yaml (see config/profiles/_template/)
+python -m app --check --profile Jane_Doe
+python scripts/run_all.py            # one parallel agent per enabled user (add --dashboard for the web UI)
+```
+Per-user files: `profile_data.yaml` (required), the resume (any `.pdf/.docx/.doc`, `resume.*` preferred), `overrides.yaml`
+(`search:`, `profile_update:`, `enabled: false` to pause), `.env` (`NAUKRI_EMAIL`, `NAUKRI_PASSWORD`). Entries in
+`config.yaml` `profiles:` still work and win field by field. Folders starting with `_` or `.` are ignored.
+Personal folders are git-ignored.
+
+### Drop a CV, get a user (inbox watcher)
+```bash
+python -m app.onboarding --watch          # or: python scripts/run_all.py --watch   (+ all existing users)
+cp ~/Downloads/Jane_Doe_CV.pdf config/resumes/inbox/
+```
+For each new `.pdf`/`.docx` (processed once it stops changing; duplicates are detected by hash) the agent:
+1. extracts name, contact, experience, skills (years only from roles that use them), education - heuristics + optional LLM pass
+   whose output must appear verbatim in the CV;
+2. creates `config/profiles/<Name_From_CV>/` with `profile_data.yaml`, `resume.*`, `.env`, `overrides.yaml (approved: false)`,
+   `extraction_report.json`, `onboarding_state.json` (re-dropping a CV for an existing user writes `profile_data.proposed.yaml`
+   and never overwrites your edits);
+3. needs `NAUKRI_EMAIL` / `NAUKRI_PASSWORD` in that folder's `.env` (otherwise state `awaiting_credentials` + notification);
+4. logs in, and fills **empty** Naukri sections (resume, headline, summary, skills, employment, education) - existing text is
+   never overwritten; with `onboarding.register_if_missing: true` it also tries registration (OTP/CAPTCHA still need you:
+   run with `--headed`);
+5. starts that user's agent in **dry-run**. Applications stay off until you review `profile_data.yaml`, delete every
+   `TODO(user)` (CTC, notice period, relocation... are never guessed), and set `approved: true` in `overrides.yaml` (no restart needed).
+Flags: `--once` (process the inbox now), `--no-naukri` (extract only), `--headed`. Settings: `onboarding:` in `config.yaml`.
+The Naukri registration / employment / education form selectors are best-effort: do one headed run and tune `selectors.py`.
+
+### Per-user answers (CTC, notice period, relocation)
+These facts are not in a CV, so each user's `profile_data.yaml` holds them and the agent answers Naukri / company-form
+questions from it automatically (CTC, notice period, "can you join immediately", serving notice, relocation, preferred locations):
+```bash
+python scripts/set_answers.py Jane_Doe        # prompts; or pass --current-ctc 12 --expected-ctc 18 --notice-days 30 --relocate yes
+python -m app --check --profile Jane_Doe      # warns about anything still unset
+```
+Defaults when a profile doesn't set them: **current CTC 15 LPA, expected = current, immediate joiner (0 days), willing to relocate**.
+New CV users also get `Hyderabad` first in `preferred_locations` and in their `search.locations` (`onboarding.search_locations`),
+and `onboarding.auto_approve: true` makes them apply live immediately instead of dry-run.
+No question is ever skipped (`qa.unanswerable_policy: use_default`): profile rules -> cache -> LLM (even low confidence) ->
+built-in defaults (text/textarea "Please refer to my resume.", number 0, yes/no Yes, else the first real option; override in `qa.default_answers`).
+Add one-off answers under `custom_answers` (regex -> answer); they always win.
+
+### Running two profiles at once
+Open **two terminals** and run `--profile me` in one and `--profile friend` in the other. They are independent.
+
+### Run it automatically every few hours
+Drop `--once all --force` and just run `.venv\Scripts\python -m app`; it stays open and repeats on the schedule in `config.yaml`.
+
+### If something goes wrong
+| Problem | Fix |
+|---|---|
+| `python` not found | Reinstall Python and tick "Add to PATH", or use `py` (Windows) / `python3` (macOS, Linux). |
+| `Ollama is not installed` in the log | Run `python scripts/setup.py` again, or install from https://ollama.com/download. Without it the agent still runs but skips questions it cannot answer by rules. |
+| Model is slow or the PC freezes | Use a smaller one: `ollama pull llama3.2:3b` and set `llm.ollama.model: llama3.2:3b` in `config/config.yaml`. |
+| `missing credentials for profile` | Check the names in `.env` match the profile name (`NAUKRI_EMAIL_<NAME>`). |
+| CAPTCHA / OTP | Solve it in the visible browser window. Keep `browser.headless: false` for the first run. |
+| Wants a hosted AI instead of Ollama | Put `GROQ_API_KEY` or `GEMINI_API_KEY` in `.env` and set `llm.provider: groq` (or `gemini`). Free tiers. |
+
+---
+
+## Run in Docker or Podman (with a web dashboard)
+
+One container runs an always-on agent for **every enabled profile** (in parallel), plus a second container runs Ollama.
+Your existing `config/` folder and `.env` are **mounted** (not baked into the image), so personal data and passwords never
+end up inside it. Saved Naukri sessions and the database live in `./data`.
+
+```bash
+# 1. fill in .env (NAUKRI_EMAIL_ME / NAUKRI_PASSWORD_ME, and _FRIEND if used). Optional: DASHBOARD_TOKEN=<password>
+# 2. build + start (Docker:)           docker compose up -d --build
+#                (Podman:)             podman compose up -d --build        # or: podman-compose up -d --build
+# 3. first start downloads the AI model (a few GB, once):   docker compose logs -f ollama
+# 4. open the dashboard in Chrome:      http://localhost:8088          (with a password: http://localhost:8088/?token=<password>)
+```
+The dashboard refreshes every 10 s and shows: totals per profile, jobs **applied** (with links to the Naukri postings),
+the latest job activity and skip reasons, every chatbot question with the answer given, run history and the live log.
+JSON endpoints: `/api/summary`, `/api/applied`, `/api/recent`, `/api/qa`, `/api/runs`, `/api/logs`, `/health`.
+
+- Port 8088 busy? Set `DASHBOARD_HOST_PORT=<other>` in `.env`.
+- **Stop / start:** `docker compose stop` / `docker compose start`. **Logs:** `docker compose logs -f agent`.
+- **Use from another computer:** set `DASHBOARD_BIND=0.0.0.0` **and** a `DASHBOARD_TOKEN` in `.env` (never expose it without one).
+- **First login in a container is headless:** if Naukri asks for an OTP/CAPTCHA you cannot see it. Easiest: log in once on your
+  own computer (`python -m app --once update --headed --force`), then copy `data/sessions/` into the `./data/` folder used by the
+  container; the saved cookies are reused.
+- **Smaller PC:** put `OLLAMA_MODEL=llama3.2:3b` in `.env`.
+- **Build only the image:** `docker build -t naukri-agent .` / `podman build -t naukri-agent .`
 
 ## Architecture
 

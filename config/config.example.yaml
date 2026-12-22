@@ -129,7 +129,7 @@ llm:
 qa:
   use_llm: true
   min_confidence: 0.6
-  unanswerable_policy: skip_job      # skip_job | use_default | pause_and_notify
+  unanswerable_policy: use_default      # always answers: profile -> rules -> LLM -> built-in defaults (never skips a job over a question)
   default_answers:                   # used by use_default (missing key -> skip job)
     text: "Please refer to my resume."
     textarea: "Please refer to my resume."

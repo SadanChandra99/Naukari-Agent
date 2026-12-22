@@ -126,11 +126,26 @@ class Raw:
 _YN_START = re.compile(r"^\s*(do|have|are|can|did|will|would|is)\s+you\b", re.I)
 
 
+_ALIASES = {  # question wording -> skill name in profile_data.yaml
+    "springboot": "Spring Boot", "spring": "Spring Boot", "microservice": "Microservices", "rest": "REST API",
+    "restful": "REST API", "rest apis": "REST API", "k8s": "Kubernetes", "mongo": "MongoDB", "postgres": "PostgreSQL",
+    "js": "JavaScript", "ts": "TypeScript", "reactjs": "React", "react js": "React", "angularjs": "Angular",
+    "jpa": "Spring Data JPA", "sql server": "MS SQL Server", "mssql": "MS SQL Server", "core java": "Java",
+    "java 8": "Java", "java 11": "Java", "java 17": "Java", "genai": "LLM", "generative ai": "LLM",
+    "gen ai": "LLM", "llms": "LLM", "langchain": "LLM", "apache kafka": "Kafka", "ci cd": "Jenkins",
+    "api": "REST API", "apis": "REST API", "fde": "Forward Deployed Engineering",
+}
+
+
 def _skill_in_question(q: str, data: ProfileData) -> tuple[str, float] | None:
-    qn = norm(q)
+    qn = f" {norm(q)} "
     for s in sorted(data.skills, key=lambda s: -len(s.name)):
-        if f" {norm(s.name)} " in f" {qn} ":
+        if f" {norm(s.name)} " in qn:
             return s.name, s.years
+    by_name = {norm(s.name): s for s in data.skills}
+    for alias, target in sorted(_ALIASES.items(), key=lambda kv: -len(kv[0])):
+        if f" {alias} " in qn and norm(target) in by_name:
+            return target, by_name[norm(target)].years
     return None
 
 
@@ -143,8 +158,8 @@ def _r_notice(q: str, d: ProfileData) -> Raw | None:
     return None
 
 
-EXPECTED_CTC_RX = r"expected\s+(ctc|salary|compensation|annual)|ctc\s+expect|salary\s+expectation|expected\s+lpa"
-CURRENT_CTC_RX = r"current\s+(ctc|salary|compensation|annual|lpa)|present\s+(ctc|salary)|ctc\s+current"
+EXPECTED_CTC_RX = r"expected\s+(\w+\s+){0,2}(ctc|salary|compensation|annual|lpa)|ctc\s+expect|salary\s+expectation|expected\s+lpa"
+CURRENT_CTC_RX = r"(current|present|existing|last drawn)\s+(\w+\s+){0,2}(ctc|salary|compensation|annual|lpa)|ctc\s+current"
 
 
 def _r_expected_ctc(q: str, d: ProfileData) -> Raw | None:
@@ -241,10 +256,61 @@ def _r_names_links(q: str, d: ProfileData) -> Raw | None:
     return None
 
 
+def _r_immediate(q: str, d: ProfileData) -> Raw | None:
+    if re.search(r"immediate(ly)?\s+(joiner|join|available)|join immediately|can you join within\s*(15|30|\d+)", q, re.I):
+        m = re.search(r"within\s*(\d+)", q, re.I)
+        limit = int(m[1]) if m else 15
+        return Raw("bool", d.notice_period_days <= limit)
+    return None
+
+
+def _r_employed(q: str, d: ProfileData) -> Raw | None:
+    if re.search(r"currently (employed|working)|are you employed", q, re.I):
+        return Raw("bool", bool(d.current_company))
+    return None
+
+
+def _r_degree(q: str, d: ProfileData) -> Raw | None:
+    if not d.education:
+        return None
+    e = d.education[0]
+    if re.search(r"(year of|graduation|passing|passout|pass-out).{0,20}(year|graduation|passing)?|when did you graduate", q, re.I) \
+            and re.search(r"year|when", q, re.I) and getattr(e, "year", None):
+        return Raw("text", str(e.year))
+    if re.search(r"\b(b\.?\s?tech|b\.?\s?e|bachelor|graduate|graduation|degree)\b", q, re.I) and _YN_START.match(q):
+        return Raw("bool", True)
+    if re.search(r"university|college|institute|school", q, re.I) and re.search(r"name|which|what", q, re.I) \
+            and getattr(e, "institution", None):
+        return Raw("text", e.institution)
+    return None
+
+
+def _r_unlisted_skill(q: str, d: ProfileData) -> Raw | None:
+    """Skill questions about a technology that is NOT in profile_data.yaml: the owner's rule is 'not listed = cannot
+    claim it', so answer No / 0 years (truthful, and lets the application proceed instead of being skipped)."""
+    if _skill_in_question(q, d):
+        return None
+    if _YN_START.match(q) and re.search(r"experience|hands-?on|worked|familiar|knowledge|exposure", q, re.I):
+        return Raw("bool", False, yes_no_question=True)
+    if re.search(r"how many years.*(experience|exposure)|years of experience (in|with|on)", q, re.I) \
+            and not re.search(r"total|overall|relevant|work|professional|java|backend|software", q, re.I):
+        return Raw("years", 0)
+    return None
+
+
+def _r_f2f(q: str, d: ProfileData) -> Raw | None:
+    """Owner rule: anything about a face-to-face / in-person interview or drive is answered Yes."""
+    if re.search(r"face[\s-]*to[\s-]*face|\bf2f\b|in[\s-]*person\s+(interview|round|discussion|drive|meeting|assessment)|"
+                 r"(interview|round|drive).{0,30}\bin[\s-]*person\b|walk[\s-]*in", q, re.I):
+        return Raw("bool", True)
+    return None
+
+
 # Order matters: more specific rules first.
 RULES: list[Callable[[str, ProfileData], Raw | None]] = [
-    _r_notice, _r_expected_ctc, _r_current_ctc, _r_relocate, _r_skill_exp, _r_total_exp,
-    _r_pref_location, _r_location, _r_company, _r_role, _r_education, _r_names_links, _r_contact,
+    _r_f2f, _r_notice, _r_expected_ctc, _r_current_ctc, _r_relocate, _r_skill_exp, _r_total_exp,
+    _r_immediate, _r_employed, _r_pref_location, _r_location, _r_company, _r_role, _r_education, _r_degree,
+    _r_names_links, _r_contact, _r_unlisted_skill,
 ]
 
 
@@ -269,9 +335,13 @@ def format_raw(raw: Raw, q: Question) -> str | None:
         v = float(raw.value)  # type: ignore[arg-type]
         if opts:
             return pick_numeric_option(v, opts)
-        if q.input_type == "number":
-            return _fmt_num(v)
-        return f"{_fmt_num(v)} LPA" if raw.kind == "lpa" else f"{_fmt_num(v)} years"
+        if raw.kind == "lpa":
+            if re.search(r"\b(inr|rupees?|rs\.?)\b|₹", q.text, re.I) and not re.search(r"lac|lakh|lpa", q.text, re.I):
+                return str(int(round(v * 100000)))  # "expected annual CTC in INR" -> full rupees
+            if q.input_type == "number" or re.search(r"lac|lakh|lpa", q.text, re.I):
+                return _fmt_num(v)  # unit is already in the question: digits only
+            return f"{_fmt_num(v)} LPA"
+        return _fmt_num(v) if q.input_type == "number" else f"{_fmt_num(v)} years"
     text = str(raw.value)
     return pick_option(text, opts) if opts else text
 
@@ -287,10 +357,6 @@ def rule_answer(q: Question, data: ProfileData) -> Answer | None:
             v = pick_option(ca.answer, q.options) if q.options else ca.answer
             if v:
                 return Answer(v, "custom", 1.0)
-    # A CTC of 0 means "not filled in yet": never answer (or let the LLM guess) - skip the job instead.
-    for rx, val in ((EXPECTED_CTC_RX, data.expected_ctc_lpa), (CURRENT_CTC_RX, data.current_ctc_lpa)):
-        if re.search(rx, q.text, re.I) and not val and not data.answer_ctc_even_if_zero:
-            return Answer(None, "unset", 0.0, "skip_job")
     if re.search(r"relocat", q.text, re.I) and q.options and not all(norm(o).split()[:1] in (["yes"], ["no"]) for o in q.options):
         # "Which of these locations are you willing to relocate to?" -> pick option(s) matching your locations
         if data.willing_to_relocate:
@@ -364,6 +430,7 @@ class QAAgent:
                     self.repo.cache_put(profile, key, q.text, a.value, "llm")
                     return a
                 log.info("LLM answer rejected (confidence %.2f)", a.confidence)
+                return self._policy(q, a)
         return self._policy(q)
 
     async def _ask_llm(self, data: ProfileData, q: Question, job: JobPosting | None) -> Answer | None:
@@ -401,19 +468,27 @@ class QAAgent:
             return m[0] if m else None
         return raw[:500] or None
 
-    def _policy(self, q: Question) -> Answer:
+    BUILTIN_DEFAULTS = {"text": "Please refer to my resume.", "textarea": "Please refer to my resume.",
+                        "number": "0", "yes_no": "Yes"}
+
+    def _policy(self, q: Question, fallback: Answer | None = None) -> Answer:
         p = self.cfg.unanswerable_policy
         if p == "use_default":
-            kind = ("number" if q.input_type == "number" else "textarea" if q.input_type == "textarea" else "text")
-            default = self.cfg.default_answers.get(kind)
-            if q.options:
-                yn = all(norm(o).split()[:1] in (["yes"], ["no"]) for o in q.options)
-                default = self.cfg.default_answers.get("yes_no") if yn else None
-                default = pick_option(default, q.options) if default else None
-            if default:
-                return Answer(default, "default", 0.3)
-            log.warning("no default configured for question type %s; skipping job", q.input_type)
-            return Answer(None, "none", 0.0, "skip_job")
+            return self._default_answer(q, fallback)
         if p == "pause_and_notify":
             return Answer(None, "none", 0.0, "pause")
         return Answer(None, "none", 0.0, "skip_job")
+
+    def _default_answer(self, q: Question, fallback: Answer | None) -> Answer:
+        """Always produce an answer: the LLM's low-confidence value if any, else a sensible default for the field type."""
+        if fallback is not None and fallback.value:
+            return Answer(fallback.value, "llm-low", fallback.confidence)
+        d = {**self.BUILTIN_DEFAULTS, **self.cfg.default_answers}
+        if q.options:
+            yn = all(norm(o).split()[:1] in (["yes"], ["no"]) for o in q.options)
+            v = pick_option(d["yes_no"], q.options) if yn else None
+            if not v:  # first real option (skip "Select..." placeholders)
+                v = next((o for o in q.options if not re.match(r"\s*(select|choose|--|please)", o, re.I)), q.options[0])
+            return Answer(v, "default", 0.3)
+        kind = "number" if q.input_type == "number" else "textarea" if q.input_type == "textarea" else "text"
+        return Answer(d[kind], "default", 0.3)

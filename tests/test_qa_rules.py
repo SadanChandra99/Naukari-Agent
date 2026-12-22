@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
 
-from app.ai.qa_agent import (Answer, QAAgent, Question, pick_notice_option, pick_numeric_option, pick_option,
+from app.config import ProfileData
+from app.ai.qa_agent import (QAAgent, Question, pick_notice_option, pick_numeric_option, pick_option,
                              rule_answer)
 from app.config import QACfg
 from app.errors import LLMUnavailable
@@ -49,7 +49,7 @@ def test_yes_no_skill_questions(data):
     assert ans(Question("Do you have experience in Python?", "radio", yn), data) == "Yes"
     assert ans(Question("Do you have experience with Machine Learning?", "radio", yn), data) == "No"  # years = 0
     assert ans(Question("Do you have experience in Python?", "text"), data) == "Yes"
-    assert ans(Question("Do you have experience in Haskell?", "radio", yn), data) is None  # unknown skill -> LLM
+    assert ans(Question("Do you have experience in Haskell?", "radio", yn), data) == "No"  # skill not listed -> cannot claim it
 
 
 def test_location_relocation_and_profile_fields(data):
@@ -120,15 +120,18 @@ def test_llm_answer_is_cached_and_logged(repo, data):
 
 def test_llm_answer_must_match_options(repo, data):
     llm = FakeLLM('{"answerable": true, "answer": "Maybe", "confidence": 0.95}')
-    a = agent(repo, llm)
+    a = agent(repo, llm, unanswerable_policy="skip_job")
     res = run(a.answer("me", data, Question("Comfortable with on-call?", "radio", ["Yes", "No"])))
     assert res.value is None and res.action == "skip_job"
+    res = run(agent(repo, llm).answer("me", data, Question("Comfortable with on-call?", "radio", ["Yes", "No"])))
+    assert res.value == "Yes" and res.action == "answer"  # default policy never skips
 
 
 def test_low_confidence_or_unanswerable_triggers_policy(repo, data):
     q = Question("Do you hold a security clearance?", "text")
     low = FakeLLM('{"answerable": true, "answer": "No", "confidence": 0.2}')
-    assert run(agent(repo, low).answer("me", data, q)).action == "skip_job"
+    assert run(agent(repo, low, unanswerable_policy="skip_job").answer("me", data, q)).action == "skip_job"
+    assert run(agent(repo, low).answer("me", data, q)).value == "No"  # default: low-confidence LLM value beats a generic default
     unans = FakeLLM('{"answerable": false, "answer": "", "confidence": 0}')
     assert run(agent(repo, unans, unanswerable_policy="pause_and_notify").answer("me", data, q)).action == "pause"
 
@@ -139,14 +142,17 @@ def test_use_default_policy(repo, data):
     assert run(agent(repo, down, **cfgd).answer("me", data, Question("Anything else?", "text"))).value == "See resume"
     yn = run(agent(repo, down, **cfgd).answer("me", data, Question("Do you hold a clearance?", "radio", ["Yes", "No"])))
     assert yn.value == "No" and yn.source == "default"
-    # no default for number fields -> skip rather than invent
-    assert run(agent(repo, down, **cfgd).answer("me", data, Question("Lucky number?", "number"))).action == "skip_job"
+    # built-in defaults cover every field type: a question is never left blank or skipped
+    n = run(agent(repo, down, **cfgd).answer("me", data, Question("Lucky number?", "number")))
+    assert n.value == "0" and n.action == "answer"
+    opt = run(agent(repo, down).answer("me", data, Question("Pick a shift", "radio", ["Select", "Day", "Night"])))
+    assert opt.value == "Day"
 
 
 def test_no_llm_mode_still_answers_rules(repo, data):
     a = agent(repo, None)
     assert run(a.answer("me", data, Question("What is your notice period?", "number"))).value == "30"
-    assert run(a.answer("me", data, Question("Tell us about yourself", "textarea"))).action == "skip_job"
+    assert run(a.answer("me", data, Question("Tell us about yourself", "textarea"))).value == "Please refer to my resume."
 
 
 def test_number_coercion(repo, data):
@@ -155,13 +161,18 @@ def test_number_coercion(repo, data):
     assert res.value == "3"
 
 
-def test_unset_ctc_skips_job_instead_of_answering_zero(data):
+def test_unset_ctc_and_notice_use_defaults(data):
     data.current_ctc_lpa = 0
-    a = rule_answer(Question("What is your current CTC?", "number"), data)
-    assert a and a.action == "skip_job" and a.value is None
-    assert rule_answer(Question("What is your expected CTC?", "number"), data).value == "24"  # expected still set
     data.expected_ctc_lpa = 0
-    assert rule_answer(Question("Expected salary?", "text"), data).action == "skip_job"
+    data.notice_period_days = None
+    d = ProfileData(**{**data.model_dump(), "current_ctc_lpa": 0, "expected_ctc_lpa": 0, "notice_period_days": None})
+    assert (d.current_ctc_lpa, d.expected_ctc_lpa, d.notice_period_days) == (15, 15, 0)
+    assert rule_answer(Question("What is your current CTC?", "number"), d).value == "15"
+    assert rule_answer(Question("Expected salary?", "number"), d).value == "15"
+    assert rule_answer(Question("What is your notice period?", "number"), d).value == "0"
+    assert rule_answer(Question("Are you an immediate joiner?", "radio", ["Yes", "No"]), d).value == "Yes"
+    e = ProfileData(**{**data.model_dump(), "current_ctc_lpa": 12, "expected_ctc_lpa": 0})
+    assert e.expected_ctc_lpa == 12  # expected defaults to current
 
 
 def test_relocation_location_list_picks_your_cities(data):
@@ -171,3 +182,10 @@ def test_relocation_location_list_picks_your_cities(data):
     assert set(a.value.split("||")) == {"Pune", "Hyderabad", "Bengaluru / Bangalore"}
     data.willing_to_relocate = False
     assert rule_answer(Question("Where can you relocate to?", "radio", ["Chennai", "None of these"]), data).value == "None of these"
+
+
+def test_face_to_face_interview_is_always_yes(data):
+    yn = ["Yes", "No"]
+    assert ans(Question("Are you comfortable with a Face to Face interview?", "radio", yn), data) == "Yes"
+    assert ans(Question("Can you attend the F2F round on Saturday?", "radio", yn), data) == "Yes"
+    assert ans(Question("Is an in-person interview round fine with you?", "text"), data) == "Yes"

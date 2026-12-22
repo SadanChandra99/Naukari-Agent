@@ -90,11 +90,13 @@ class JobApplier:
         from app.naukri.job_search import EARLY_ACCESS_URL
         await goto(page, EARLY_ACCESS_URL, self.bc)
         await exists(page, "early_card_live", 10000)
-        for _ in range(10):
+        for _ in range(25):
             for card in await find_all(page, "early_card_live"):
                 title = " ".join((await card.locator("a.title").first.inner_text()).split())
                 loc = " ".join((await card.locator(".loc-wrap").first.inner_text()).split()) if await card.locator(".loc-wrap").count() else ""
-                if title == job.title and (not job.location or loc == job.location):
+                same_loc = (not job.location or not loc or loc == job.location or loc in job.location
+                            or job.location in loc or loc.split(",")[0].strip().lower() == job.location.split(",")[0].strip().lower())
+                if " ".join(title.lower().split()) == " ".join(job.title.lower().split()) and same_loc:
                     btn = card.locator("button:has-text('Share interest')").first
                     if not await btn.count():
                         return ApplyResult(m.SKIPPED, "interest already shared")
@@ -108,8 +110,10 @@ class JobApplier:
             await human_pause(self.bc, 0.6)
         return ApplyResult(m.FAILED, "early-access card not found (list changed)")
 
-    async def apply(self, page: Page, job: JobPosting, data: ProfileData, profile: str, resume_path: str = "", allow_external: bool = True) -> ApplyResult:
+    async def apply(self, page: Page, job: JobPosting, data: ProfileData, profile: str, resume_path: str = "", allow_external: bool = True,
+                    exclude_companies: list[str] | None = None) -> ApplyResult:
         self.resume_path, self.person_name = resume_path, data.name
+        self.exclude_companies = exclude_companies or []
         if job.source == "early_access":
             return await self.share_interest(page, job)
         if job.source == "nvite":
@@ -127,6 +131,8 @@ class JobApplier:
             if ext_btn:
                 if not allow_external:
                     return ApplyResult(m.EXTERNAL, "apply on company site (disabled)")
+                if any(re.search(rf"\b{re.escape(c)}\b", job.company or "", re.I) for c in self.exclude_companies):
+                    return ApplyResult(m.EXTERNAL, f"company-site apply skipped: {job.company} is excluded")
                 return await self._apply_external(page, job, data, profile)
             return ApplyResult(m.FAILED, "apply button not found")
 
@@ -275,10 +281,15 @@ class JobApplier:
         radios = [" ".join((await o.inner_text()).split()) for o in await find_all(page, "chatbot_radio_option")]
         chips = [" ".join((await o.inner_text()).split()) for o in await find_all(page, "chatbot_chip")]
         checks = [" ".join((await o.inner_text()).split()) for o in await find_all(page, "chatbot_checkbox")]
+        # Naukri adds a "Skip this question" chip to free-text steps; it is not an answer option. Drop it so a typed
+        # question (CTC, notice period, PAN...) is read as text, not as a radio with one useless option.
+        def _real(opts: list[str]) -> list[str]:
+            return [o for o in opts if o and not re.fullmatch(r"skip( this question)?", o.strip(), re.I)]
+        checks, radios, chips = _real(checks), _real(radios), _real(chips)
         if checks:
-            return Question(text, "checkbox", [c for c in checks if c])
+            return Question(text, "checkbox", checks)
         if radios or chips:
-            return Question(text, "radio", [o for o in (radios or chips) if o])
+            return Question(text, "radio", radios or chips)
 
         sel_el = await find(page, "chatbot_select", 300)
         if sel_el and await sel_el.evaluate("e => e.tagName") == "SELECT":

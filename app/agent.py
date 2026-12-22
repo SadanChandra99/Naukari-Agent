@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import random
 from dataclasses import dataclass
@@ -41,7 +42,8 @@ class Agent:
     def __init__(self, settings: Settings, repo: Repository, notifier: Notifier, llm: LLMProvider) -> None:
         self.s, self.repo, self.notifier, self.llm = settings, repo, notifier, llm
         self._last_applied = 0
-        self.breaker = CircuitBreaker(repo, settings.safety)
+        self._breakers: dict[str, CircuitBreaker] = {}
+        self._applier_var: contextvars.ContextVar[JobApplier | None] = contextvars.ContextVar("applier", default=None)
         self.context = load_context(settings.context_file, settings.context_max_chars)
         self.matcher = Matcher(llm, self.context.llm_brief)
         self.qa = QAAgent(settings.qa, repo, llm, self.context.llm_brief)
@@ -49,37 +51,48 @@ class Agent:
         self.searcher = JobSearcher(settings.browser)
         self.applier = JobApplier(settings.browser, settings.qa, self.qa, notifier, settings.browser.headless)
 
+    def breaker_for(self, profile: str) -> CircuitBreaker:
+        if profile not in self._breakers:
+            self._breakers[profile] = CircuitBreaker(self.repo, self.s.safety, scope=profile)
+        return self._breakers[profile]
+
+    def _new_applier(self) -> JobApplier:
+        """JobApplier keeps per-apply state (resume path, person name), so every run gets its own instance."""
+        return JobApplier(self.s.browser, self.s.qa, self.qa, self.notifier, self.s.browser.headless)
+
     # ---- public entrypoint: never raises ------------------------------------ #
     async def run(self, kind: Kind, profile_name: str) -> RunOutcome:
         pname = profile_name
+        breaker = self.breaker_for(pname)
+        self._applier_var.set(self._new_applier())  # task-local: parallel runs never share applier state
         try:
-            if self.breaker.is_open():
-                raise CircuitOpen(f"circuit breaker open for another {self.breaker.remaining_hours():.1f}h")
+            if breaker.is_open():
+                raise CircuitOpen(f"circuit breaker open for another {breaker.remaining_hours():.1f}h")
             profile = self.s.get_profile(profile_name)
             detail = await retry_async(
                 lambda: self._run_once(kind, profile),
                 retries=min(2, self.s.safety.max_retries), base=self.s.safety.backoff_base_seconds * 5,
                 retry_on=(PlaywrightError, asyncio.TimeoutError, OSError),
                 no_retry=(BlockedError, ChallengeRequired, ConfigError, CircuitOpen), label=f"run:{kind}:{pname}")
-            self.breaker.record_success()
+            breaker.record_success()
             self.repo.log_run(pname, kind, "ok", detail)
             return RunOutcome(True, detail)
         except CircuitOpen as e:
             log.warning("%s", e)
             return RunOutcome(False, str(e))
         except BlockedError as e:
-            self.breaker.record_failure(str(e), severe=True)
+            breaker.record_failure(str(e), severe=True)
             await self.notifier.notify("circuit_open", f"Suspected block - pausing {self.s.safety.breaker_cooldown_hours}h",
                                        f"{pname}: {e}")
             return self._failed(pname, kind, f"blocked: {e}")
         except ChallengeRequired as e:
-            self.breaker.record_failure(str(e))
+            breaker.record_failure(str(e))
             return self._failed(pname, kind, f"challenge: {e}")
         except ConfigError as e:
             return self._failed(pname, kind, f"config: {e}")
         except Exception as e:  # noqa: BLE001 - global error handler
             log.exception("run failed", extra={"ctx": {"profile": pname, "kind": kind}})
-            if self.breaker.record_failure(f"{type(e).__name__}: {e}"):
+            if breaker.record_failure(f"{type(e).__name__}: {e}"):
                 await self.notifier.notify("circuit_open", "Too many failures - pausing", f"{pname}: {e}")
             await self.notifier.notify("error", f"Run failed ({kind}, {pname})", f"{type(e).__name__}: {e}")
             return self._failed(pname, kind, f"{type(e).__name__}: {e}")
@@ -213,7 +226,8 @@ class Agent:
                 log.info("DRY RUN - would apply: %s %s", tag, job.url)
                 lines.append(f"[dry-run] {tag}")
                 continue
-            result = await self.applier.apply(session.page, job, data, profile.name, profile.resume_path, cfg.apply_on_company_site)
+            result = await (self._applier_var.get() or self.applier).apply(session.page, job, data, profile.name, profile.resume_path, cfg.apply_on_company_site,
+                                              cfg.external_exclude_companies)
             self.repo.set_job_status(profile.name, job.job_id, result.status, result.reason)
             log.info("apply result", extra={"ctx": {"job": tag, "status": result.status, "reason": result.reason}})
             lines.append(f"[{result.status}] {tag} - {result.reason}")

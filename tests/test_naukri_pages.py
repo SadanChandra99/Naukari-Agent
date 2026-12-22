@@ -243,7 +243,7 @@ def test_zero_caps_mean_unlimited_and_cycles_stop_when_idle(repo, monkeypatch):
         repo.add_job("me", {"job_id": f"j{i}", "url": "u", "title": "t", "company": "c", "posted_hours": i}, "queued", 90)
     agent = Agent(s, repo, notifier=type("N", (), {"notify": staticmethod(lambda *a, **k: _noop())})(), llm=None)
 
-    async def fake_apply(page, job, data, profile, resume="", allow_external=True):
+    async def fake_apply(page, job, data, profile, resume="", allow_external=True, exclude_companies=None):
         from app.naukri.job_apply import ApplyResult
         return ApplyResult("applied", "ok")
     agent.applier.apply = fake_apply

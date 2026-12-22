@@ -8,6 +8,7 @@ config/selectors.override.yaml
 # personal data
 config/profiles/*/
 !config/profiles/me/
+!config/profiles/_template/
 config/profiles/me/*
 !config/profiles/me/profile_data.yaml
 config/resumes/*
@@ -34,3 +35,10 @@ venv/
 .DS_Store
 .idea/
 .vscode/
+
+# frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
+.backend-port

@@ -80,11 +80,11 @@ def test_stops_for_login_wall(data, repo, tmp_path):
     assert res.status == "needs_review" and "account" in res.reason and posted is None
 
 
-def test_stops_when_a_required_question_cannot_be_answered_truthfully(data, repo, tmp_path):
+def test_unanswerable_required_question_gets_the_default_answer_and_continues(data, repo, tmp_path):
     html = ('<form onsubmit="event.preventDefault();window.__posted=1"><label for=q>Describe your biggest weakness *</label>'
             '<textarea id=q required></textarea><button type=submit>Submit</button></form>')
-    res, posted = asyncio.run(_run(html, data, repo, tmp_path))  # no LLM -> unanswerable -> must not submit
-    assert res.status == "needs_review" and "weakness" in res.reason and posted is None
+    res, posted = asyncio.run(_run(html, data, repo, tmp_path))  # no LLM -> default answer, form is still submitted
+    assert posted == 1
 
 
 def test_never_claims_applied_without_a_confirmation(data, repo, tmp_path):

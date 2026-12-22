@@ -70,3 +70,20 @@ CREATE TABLE IF NOT EXISTS kv (
     v TEXT
 );
 """
+
+# (version, SQL) - applied once, in order. v1 adds the run table used by the web UI's run manager.
+MIGRATIONS: list[tuple[int, str]] = [
+    (1, """
+CREATE TABLE IF NOT EXISTS runs (
+    id          TEXT PRIMARY KEY,
+    profile     TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    dry_run     INTEGER NOT NULL,
+    status      TEXT NOT NULL,
+    detail      TEXT,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_profile ON runs(profile, started_at);
+"""),
+]

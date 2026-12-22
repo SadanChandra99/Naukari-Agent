@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 import random
@@ -58,6 +59,8 @@ class NaukriSession:
                         if r.status >= 400 and "naukri" in r.url else None)
         self.context.on("requestfailed", lambda r: self._net.append(("FAILED", r.method, r.url.split("?")[0][-80:]))
                         if "naukri" in r.url else None)
+        self.stage = {"now": "startup"}
+        _stage_holder.set(self.stage)
         self._watch = asyncio.create_task(self._watchdog())
         return self
 
@@ -78,7 +81,7 @@ class NaukriSession:
                     shot.parent.mkdir(parents=True, exist_ok=True)
                     await pg.screenshot(path=str(shot))
                     log.warning("OOPS screen detected", extra={"ctx": {
-                        "stage": STAGE["now"], "url": pg.url[:160], "screenshot": str(shot),
+                        "stage": self.stage["now"], "url": pg.url[:160], "screenshot": str(shot),
                         "failing_requests": self._net[-6:]}})
             except Exception:  # noqa: BLE001 - never let diagnostics crash a run
                 continue
@@ -170,11 +173,17 @@ async def human_type(cfg: BrowserCfg, loc: Locator, text: str, clear: bool = Tru
 
 
 _ERR_RX = r"Oops!? Something went wrong|There was an error loading the page"
-STAGE = {"now": "startup"}  # what the agent is doing right now; shown in diagnostics
+# What this run is doing right now (shown in diagnostics). Per-run: each NaukriSession installs its own holder in the
+# current asyncio task's context, so parallel profile runs never overwrite each other's stage.
+_stage_holder: contextvars.ContextVar[dict | None] = contextvars.ContextVar("naukri_stage", default=None)
 
 
 def set_stage(name: str) -> None:
-    STAGE["now"] = name
+    holder = _stage_holder.get()
+    if holder is None:
+        holder = {"now": name}
+        _stage_holder.set(holder)
+    holder["now"] = name
 
 
 async def page_has_error(page: Page) -> bool:

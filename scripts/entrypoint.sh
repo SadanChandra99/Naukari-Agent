@@ -28,4 +28,20 @@ env | grep -o '^RESUME_B64_[A-Za-z0-9_]*' | while read -r var; do
   decode "$val" > "/app/config/resumes/$name.pdf"
 done
 
+# Optional live view of the browser: VNC=1 starts a virtual screen (Xvfb) + x11vnc + noVNC (web viewer on :6080).
+if [ "${VNC:-0}" = "1" ]; then
+  export DISPLAY="${DISPLAY:-:99}"
+  rm -f /tmp/.X99-lock
+  Xvfb "$DISPLAY" -screen 0 "${VNC_RESOLUTION:-1600x900x24}" -nolisten tcp >/tmp/xvfb.log 2>&1 &
+  sleep 1
+  if [ -n "${VNC_PASSWORD:-}" ]; then
+    x11vnc -storepasswd "$VNC_PASSWORD" /tmp/vncpass >/dev/null 2>&1
+    x11vnc -display "$DISPLAY" -forever -shared -rfbport 5900 -rfbauth /tmp/vncpass -noxdamage >/tmp/x11vnc.log 2>&1 &
+  else
+    x11vnc -display "$DISPLAY" -forever -shared -rfbport 5900 -nopw -noxdamage >/tmp/x11vnc.log 2>&1 &
+  fi
+  websockify --web /usr/share/novnc 6080 localhost:5900 >/tmp/novnc.log 2>&1 &
+  echo "live browser view: http://localhost:6080/vnc.html?autoconnect=1&resize=scale"
+fi
+
 exec "$@"

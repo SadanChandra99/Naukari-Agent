@@ -8,3 +8,5 @@ fastapi>=0.110
 uvicorn>=0.29
 beautifulsoup4>=4.12
 tzdata
+pypdf>=4.0
+python-multipart>=0.0.9

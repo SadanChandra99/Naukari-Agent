@@ -1,0 +1,23 @@
+RAVI KUMAR
+Hyderabad, India | ravi.kumar@example.com | +91 98765 43210
+linkedin.com/in/ravikumar-dev | github.com/ravik
+
+SUMMARY
+Backend engineer building Java microservices and Kafka pipelines.
+
+PROFESSIONAL EXPERIENCE
+Senior Software Engineer - Acme Technologies Pvt Ltd    Jan 2022 - Present
+• Built payment microservices using Java, Spring Boot and Kafka handling 2M events per day.
+• Deployed services on AWS with Docker and Kubernetes using Jenkins pipelines.
+
+Software Engineer - Globex Solutions    Jul 2019 - Dec 2021
+• Developed REST APIs with Java, Spring MVC and MySQL for the retail platform.
+• Wrote JUnit and Mockito tests, improving coverage to 85 percent.
+
+TECHNICAL SKILLS
+Languages: Java, Python, SQL
+Frameworks: Spring Boot, Hibernate
+Tools: Docker, Kubernetes, Jenkins, Git
+
+EDUCATION
+B.Tech in Computer Science, JNTU Hyderabad University, 2019

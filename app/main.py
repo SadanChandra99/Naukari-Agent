@@ -74,12 +74,20 @@ async def run(args: argparse.Namespace) -> int:
             data = settings.load_profile_data(p)
             settings.credentials(p)
             print(f"OK profile '{p.name}': {data.name}, {data.total_experience_years} yrs, {len(data.skills)} skills")
+            if dflt := data.defaulted_fields():
+                print(f"   NOTE '{p.name}': using defaults for {', '.join(dflt)} (CTC {data.current_ctc_lpa}/{data.expected_ctc_lpa} LPA, "
+                      f"notice {data.notice_period_days}d, relocate {data.willing_to_relocate}). Change: python scripts/set_answers.py {p.name}")
+            if not settings.apply_allowed(p):
+                print(f"   NOTE '{p.name}': dry-run only (not approved, or TODO(user) left in profile_data.yaml)")
         from app.context import load_context
         ctx = load_context(settings.context_file, settings.context_max_chars)
         print(f"OK context: {ctx.path or 'none'} ({len(ctx.full_text)} chars, LLM brief {len(ctx.llm_brief)} chars)")
         print(f"OK config ({settings.app_env}); db={settings.storage.db_path}; llm={settings.llm.provider}")
         return 0
 
+    if settings.llm.provider == "ollama" or "ollama" in settings.llm.fallback_chain:
+        from app.ai.ollama_manager import ensure_ollama
+        await asyncio.to_thread(ensure_ollama, settings.llm.ollama.base_url, settings.llm.ollama.model)
     llm = build_provider(settings.llm)
     if args.llm_test:
         return await llm_test(llm, settings, profiles)

@@ -8,3 +8,7 @@ deploy
 config/config.yaml
 config/resumes/*
 .github
+
+frontend/node_modules
+frontend/dist
+frontend/.env.local

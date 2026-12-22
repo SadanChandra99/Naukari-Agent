@@ -18,7 +18,7 @@ GOAL: apply to as many relevant jobs as possible every day, freshest postings fi
 PREFER: product-based companies and high-paying roles (stated pay of 20+ LPA is good, 30+ is excellent).
 AVOID / never apply: IT-services and staffing firms (Infosys, TCS, Cognizant, Wipro, HCL, Tech Mahindra,
 Capgemini, Accenture, LTIMindtree, Mphasis, Virtusa, Coforge, Hexaware and similar), interns, trainees, unpaid roles.
-Relevant roles: Java / Spring Boot / Kafka / microservices backend, software engineer and SDE roles, ~3-7 years
+Relevant roles: Forward Deployed Engineer (FDE) / solutions / integration engineer roles (customer-facing, Java/Python, APIs, AI/LLM), Java / Spring Boot / Kafka / microservices backend, software engineer and SDE roles, ~3-7 years
 experience, locations Hyderabad, Bengaluru, Pune, Chennai (or remote). Roles that are clearly another stack
 (Python-only data science, frontend-only, testing-only, embedded) are a poor fit.
 
@@ -35,6 +35,13 @@ application succeeded without a confirmation.
 <!-- LLM:END -->
 
 ---
+
+## 0. Standing rules (owner, 2026-12-09)
+
+- For EVERY profile (me, friend) each run must: apply live (not dry-run) to relevant job postings AND share interest in
+  relevant Early-access roles; answer chatbot questions only from that profile's data (never filler text);
+  then CONFIRM the result: the agent marks a job `applied` only after the "Applied" label / confirmation is seen, and
+  `scripts/verify_applied.py <profile>` cross-checks against Naukri's Applies page (/myapply/historypage).
 
 ## 1. Purpose
 
