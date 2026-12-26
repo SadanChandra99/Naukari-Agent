@@ -1,0 +1,20 @@
+ARJUN MEHTA
+Bengaluru | arjun.mehta@example.com | 9811122233
+
+SUMMARY
+Product manager with 6 years taking fintech products from discovery to scale.
+
+EXPERIENCE
+Senior Product Manager - PayWave    Jan 2022 - Present
+• Owned the merchant onboarding roadmap; reduced drop-off by 22 percent through funnel experiments.
+• Partnered with design and engineering on a squad of 12.
+Skills used: Roadmapping, A/B Testing, SQL, Mixpanel, Jira
+
+Associate Product Manager - LendKart    Jul 2019 - Dec 2021
+• Wrote PRDs and ran user interviews for the credit line product.
+
+SKILLS
+Product Strategy, User Research, Roadmapping, Stakeholder Management, Agile, Data Analysis
+
+EDUCATION
+B.E in Electronics, RV College of Engineering, 2018

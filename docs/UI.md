@@ -11,9 +11,11 @@ generates the access token (`API_TOKEN` in `.env`). Docker: `docker compose up -
 ## Screens
 | Screen | What you do |
 |---|---|
-| **Dashboard** | One card per user: status, applied today / total / queued, Start (dry-run), Stop, Pause schedule, Edit. Live activity feed. Banner when something needs setting up (browser, Ollama, API key). |
+| **Dashboard** | One card per user: status, applied today / total / queued, Start applying, Applied jobs, Stop, Pause schedule, Edit. Live activity feed. Banner when something needs setting up (browser, Ollama, API key). |
 | **Add / Edit user** | 1 upload a CV (auto-fills name, skills, titles) or type a name, 2 Naukri login (write-only), 3 preferences, 4 review + "allow to apply for real". |
-| **Run** | Tick users, choose the action, choose Dry-run or LIVE. All ticked users run **in parallel**; each has its own progress panel and Stop button. |
+| **Needs your input** | Questions the agent would not guess (LinkedIn applications, company sites). Answer once; the job goes back to the queue. |
+| **Dashboard** | Two tabs, **Naukri** and **LinkedIn**. Each shows every user with that site's own status, numbers, Start / Stop and block timer. Buttons on top: **Start all** / **Stop all** for the tab, and **Run everyone on both sites**. |
+| **Run** | Pick a site tab (**Naukri**, **LinkedIn** or **Naukri + LinkedIn**), tick users, choose the action, press Start. Runs always apply for real. Everything you start runs **in parallel**; each (user, site) has its own progress panel and Stop button. |
 | **Results** | Applied / skipped / all jobs with filters and CSV export; "Answers given" lists every question the agent answered and from which source, with "make permanent". |
 
 (Screenshots: add `docs/img/*.png` here.)
@@ -21,13 +23,23 @@ generates the access token (`API_TOKEN` in `.env`). Docker: `docker compose up -
 ## Parameters you set per user
 Current / expected CTC (LPA), notice period (0 = immediate), serving notice, willing to relocate, current city, preferred and search
 locations (first = primary), job titles, experience range, minimum salary, minimum match score, words and companies to avoid, apply on
-company sites, daily/per-run limits, allowed-to-apply-for-real. Unset values use defaults: **15 LPA, expected = current, immediate
-joiner, relocate yes, Hyderabad first**. They are saved in `config/profiles/<user>/profile_data.yaml` and `overrides.yaml` and apply to
+company sites, daily/per-run limits, allowed-to-apply-for-real. Facts a CV cannot hold (current / expected CTC, notice period) are never
+guessed: if left empty, jobs whose questions ask for them are skipped (the Review step warns you). Titles, cities and the experience range
+are pre-filled from the CV; the free-text "Anything else the agent should know" box and the preferred / avoided company lists steer job fit. They are saved in `config/profiles/<user>/profile_data.yaml` and `overrides.yaml` and apply to
 the **next run** without a restart.
 
+## "Apply on company site"
+When a job says *Apply on company site* the agent opens the employer's form and completes it: name, contact, address / city / state /
+pincode, passout year, CTC, notice period, work authorisation, links, resume upload and consent boxes, from the profile, then the LLM, then
+defaults (nothing is left blank). It follows multi-step forms, re-fills validation errors and retries the whole application
+(`external_max_attempts`, default 2). If the site needs an account it signs in with the stored one, or creates one with the user's email
+and a generated password (`site_accounts.json` in the user's folder; switch off with "Create / use accounts on company sites").
+It stops, and lists the job under **Results, Finish manually** with the link, for: CAPTCHA, email verification / OTP, a required date of
+birth that is not in the profile, or a form that keeps rejecting the submission. An application only counts as applied after a
+confirmation page is seen.
+
 ## Safety model
-- Dry-run is the default everywhere. LIVE needs (1) the user approved, (2) `LIVE` typed in the UI, (3) `confirm_live` in the API.
-- New users are created **unapproved**; an unapproved user can never submit, whatever the run mode says.
+- Every run is live: **Start applying** really submits applications. There is no preview / dry-run mode and no approval step.
 - Passwords are write-only: stored in the user's `.env` (chmod 600), never returned by the API, redacted from logs.
 - The API binds to localhost, needs the token on every call, limits uploads (PDF/DOCX, 5 MB) and request rate.
 - Deleting a user only renames the folder to `_deleted_<time>_<name>`.
@@ -62,3 +74,63 @@ flowchart LR
 | Missing Chromium | `.venv/bin/python -m playwright install chromium` |
 | Port already in use | `./start-backend.sh --port 8743` / `./start-frontend.sh --port 5743` |
 | Questions answered with defaults | Check Results -> Answers given; add a permanent answer for recurring ones. |
+
+## Repeat schedule ("run again every N minutes")
+
+On the **Run** page, pick the users and the mode, then use **Or: repeat automatically**. Type how often it should run
+(5 minutes to 24 hours, in minutes or hours, or use a quick-choice button) and press **Start repeating**.
+
+- The first round starts immediately; each round searches for new jobs and applies, then waits for the interval.
+- All selected users run in parallel. A user whose previous round is still running (or who is paused, or blocked by the circuit
+  breaker) is skipped for that round and picked up in the next one.
+- A banner on the Dashboard and Run pages shows the schedule, the round number and a countdown; **Stop schedule** ends it
+  (runs already in progress finish; use **Stop** on the user to cancel those).
+- The schedule is saved in `data/auto_repeat.json` and resumes after a backend restart. Stopping it deletes the file.
+- API: `GET /api/v1/auto`, `POST /api/v1/auto/start`, `POST /api/v1/auto/stop`.
+
+## Add a user from a CV and start straight away
+
+**Add user**: upload the CV (PDF/Word), enter the Naukri login, adjust the preferences (job titles, locations, CTC, notice, etc.), then on
+the **Review** step choose what happens on **Save and start**:
+
+- *Start searching and applying as soon as I save*: one run (profile update, search, apply, early-access "Share interest").
+- *Keep repeating automatically*: every N minutes (5 to 1440, default 10). If a repeat schedule is already on, the new user joins it
+  and keeps its interval (a new schedule would replace the old one). Runs always apply for real.
+
+## Profile visibility (be found by more recruiters)
+
+Dashboard -> **Profile visibility** (or Run kind "Analyse profile visibility", which is read-only). The agent logs in, reads live Naukri
+listings for the user's own job titles and cities (up to 3 titles, 2 cities, last 15 days, about 80 listings) and counts which skills and
+titles recruiters ask for. It then shows:
+
+- **Coverage**: how much of the most-requested skills the user's real skills cover.
+- **Key skills to feature**: the user's own skills, most requested first (untick any).
+- **In demand, not on your CV**: skills recruiters want that the user does not list. These are **never** written anywhere; add one to
+  the profile yourself only if you really have it.
+- **Headline (max 250) and summary (max 1000)**: built only from CV facts (role, years floored, company, education, listed skills).
+  If an LLM is configured it may polish them, but the result is discarded if it mentions a skill the user lacks or a number not in the facts.
+- **More job titles to search**: common titles in the same field, added to the search keywords when ticked.
+
+**Save** stores the choices in the user's `overrides.yaml` (`profile_update:`); the next profile update (or **Save and write to Naukri now**)
+writes them to the real Naukri profile. The server refuses any skill that is not on the user's profile. The plan is kept in
+`config/profiles/<user>/visibility_plan.json`.
+
+## Running Naukri and LinkedIn side by side
+
+Every run belongs to one **user and one site**. Different users run at the same time, and the **same user's Naukri and LinkedIn runs run at the same
+time too** (each has its own browser, login session, queue and circuit breaker). What is *not* allowed is two runs of the same site for the same
+user: starting a second one is refused with "already has a Naukri/LinkedIn run in progress".
+
+- **Naukri + LinkedIn** (Run page) or **Run everyone on both sites** (Dashboard) starts a Naukri run and a LinkedIn run per user together. LinkedIn is only
+  started for users who switched it on and saved a LinkedIn login.
+- **Stop** is per site: stopping LinkedIn leaves the same user's Naukri run going (the API's `POST /profiles/{name}/stop?platform=linkedin`; without
+  `platform` it stops every site of that user). Block timers reset per site too.
+- A security check on one site (LinkedIn asks for a code) flags only that site's run as "needs you"; the other keeps working.
+- The **repeat schedule** judges each site separately every round: a LinkedIn run that is still going does not hold back the user's Naukri run.
+- **How many at once**: `runtime.max_parallel_profiles` (default **6**) is the number of browsers open at the same time, one per running (user, site). Three users
+  on both sites = 6. Raise it if you have the RAM; extra runs wait their turn automatically. Keep LinkedIn volume low: it restricts accounts that look automated.
+
+### Profile refresh in a repeat schedule
+Before applying, every scheduled Naukri round refreshes the profile (a small headline/summary edit, e.g. a trailing "." added or removed, so Naukri
+shows it as recently updated to recruiters) when the last refresh is 30 minutes old or more. Change the gap with `profile_update.refresh_every_minutes`
+in `config.yaml` or a user's `overrides.yaml` (0 = before every round). LinkedIn profiles are never edited.

@@ -30,14 +30,15 @@ class CircuitBreaker:
     def record_success(self) -> None:
         self.repo.kv_set(self._p + "failures", "0")
 
-    def record_failure(self, reason: str, severe: bool = False) -> bool:
+    def record_failure(self, reason: str, severe: bool = False, cooldown_hours: float | None = None) -> bool:
         """Count a failure. Returns True if this call opened the breaker (severe = suspected block)."""
         n = int(self.repo.kv_get(self._p + "failures", "0") or 0) + 1
         self.repo.kv_set(self._p + "failures", str(n))
         if severe or n >= self.cfg.breaker_failure_threshold:
-            self.repo.kv_set(self._p + "open_until", str(time.time() + self.cfg.breaker_cooldown_hours * 3600))
+            hours = cooldown_hours if cooldown_hours is not None else self.cfg.breaker_cooldown_hours
+            self.repo.kv_set(self._p + "open_until", str(time.time() + hours * 3600))
             self.repo.kv_set(self._p + "failures", "0")
-            log.error("circuit breaker OPEN for %.1fh: %s", self.cfg.breaker_cooldown_hours, reason)
+            log.error("circuit breaker OPEN for %.1fh: %s", hours, reason)
             return True
         return False
 

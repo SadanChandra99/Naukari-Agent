@@ -9,9 +9,11 @@ from bs4 import BeautifulSoup, Tag
 from playwright.async_api import Page
 
 from app.config import BrowserCfg, ProfileData, SearchCfg
+from app.errors import AgentError
 from app.jobs import JobPosting
 from app.naukri.browser import exists, goto, human_pause
 from app.naukri.selectors import sel
+from app.util import clean_job_title
 
 log = logging.getLogger(__name__)
 BASE = "https://www.naukri.com"
@@ -269,8 +271,13 @@ class JobSearcher:
 
     async def fetch_listings(self, page: Page, cfg: SearchCfg, data: ProfileData) -> list[JobPosting]:
         per_kw: list[list[JobPosting]] = []
-        locations = cfg.locations or [data.location]
-        for kw in cfg.keywords or [data.current_role]:
+        locations = cfg.locations or [x for x in [data.location, *data.preferred_locations] if x][:1]
+        keywords = list(dict.fromkeys(t for t in (clean_job_title(k) for k in (cfg.keywords or [data.current_role, *data.target_roles])) if t))  # never search listing text
+        if not keywords:
+            raise AgentError("no job titles to search for: add 'Job titles / keywords' to this user's preferences (or upload a CV that lists a role)")
+        if not locations:
+            locations = [""]  # Naukri then searches all of India
+        for kw in keywords:
             bucket: dict[str, JobPosting] = {}
             for loc in locations:
                 for pg in range(1, cfg.results_pages + 1):

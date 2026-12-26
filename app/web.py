@@ -67,6 +67,7 @@ def build_app():
         if settings.llm.provider == "ollama" or "ollama" in settings.llm.fallback_chain:
             from app.ai.ollama_manager import ensure_ollama
             await asyncio.to_thread(ensure_ollama, settings.llm.ollama.base_url, settings.llm.ollama.model)
+        manager.restore_auto()
         yield
         scheduler.stop()
         await manager.shutdown()

@@ -5,6 +5,8 @@ import asyncio
 import contextvars
 import logging
 import random
+import time
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Literal
 
@@ -19,7 +21,10 @@ from app.db import models as m
 from app.db.repository import Repository
 from app.errors import BlockedError, ChallengeRequired, CircuitOpen, ConfigError, PageLoadError
 from app.jobs import JobPosting
-from app.naukri.browser import NaukriSession
+from app.linkedin.runner import LinkedInRunner
+from app.linkedin.session import LinkedInSession
+from app.linkedin.session import ensure_login as li_login
+from app.naukri.browser import NaukriSession, set_stage
 from app.naukri.job_apply import JobApplier
 from app.naukri.job_search import JobSearcher
 from app.naukri.login import ensure_login
@@ -29,7 +34,7 @@ from app.safety import CircuitBreaker
 from app.util import retry_async
 
 log = logging.getLogger(__name__)
-Kind = Literal["update", "search", "apply", "cycle", "all"]  # cycle = search+apply loop, no profile update
+Kind = Literal["update", "search", "apply", "cycle", "all", "visibility", "linkedin", "both"]  # linkedin = LinkedIn search+apply; both = Naukri cycle + LinkedIn  # cycle = search+apply loop, no profile update
 
 
 @dataclass
@@ -41,12 +46,13 @@ class RunOutcome:
 class Agent:
     def __init__(self, settings: Settings, repo: Repository, notifier: Notifier, llm: LLMProvider) -> None:
         self.s, self.repo, self.notifier, self.llm = settings, repo, notifier, llm
-        self._last_applied = 0
+        self._applied_var: contextvars.ContextVar[int] = contextvars.ContextVar("applied", default=0)  # per run, never shared
         self._breakers: dict[str, CircuitBreaker] = {}
         self._applier_var: contextvars.ContextVar[JobApplier | None] = contextvars.ContextVar("applier", default=None)
         self.context = load_context(settings.context_file, settings.context_max_chars)
         self.matcher = Matcher(llm, self.context.llm_brief)
         self.qa = QAAgent(settings.qa, repo, llm, self.context.llm_brief)
+        self.linkedin = LinkedInRunner(settings, repo, self.matcher, self.qa, notifier)
         self.updater = ProfileUpdater(settings, repo)
         self.searcher = JobSearcher(settings.browser)
         self.applier = JobApplier(settings.browser, settings.qa, self.qa, notifier, settings.browser.headless)
@@ -63,7 +69,7 @@ class Agent:
     # ---- public entrypoint: never raises ------------------------------------ #
     async def run(self, kind: Kind, profile_name: str) -> RunOutcome:
         pname = profile_name
-        breaker = self.breaker_for(pname)
+        breaker = self.breaker_for(pname + (":linkedin" if kind == "linkedin" else ""))  # LinkedIn blocks never pause Naukri (and vice versa)
         self._applier_var.set(self._new_applier())  # task-local: parallel runs never share applier state
         try:
             if breaker.is_open():
@@ -81,8 +87,9 @@ class Agent:
             log.warning("%s", e)
             return RunOutcome(False, str(e))
         except BlockedError as e:
-            breaker.record_failure(str(e), severe=True)
-            await self.notifier.notify("circuit_open", f"Suspected block - pausing {self.s.safety.breaker_cooldown_hours}h",
+            hours = getattr(e, "cooldown_hours", None)
+            breaker.record_failure(str(e), severe=True, cooldown_hours=hours)
+            await self.notifier.notify("circuit_open", f"Suspected block - pausing {hours or self.s.safety.breaker_cooldown_hours}h",
                                        f"{pname}: {e}")
             return self._failed(pname, kind, f"blocked: {e}")
         except ChallengeRequired as e:
@@ -106,23 +113,95 @@ class Agent:
     async def _run_once(self, kind: Kind, profile: ProfileCfg) -> str:
         data = self.s.load_profile_data(profile)
         parts: list[str] = []
+        if kind == "linkedin":
+            return await self._linkedin_cycle(profile, data, own_breaker=False)
         async with NaukriSession(self.s, profile) as session:
             await ensure_login(session, self.s, self.notifier)
             if kind in ("update", "all"):
                 parts.append(await self._update(session, profile, data))
-            if kind in ("all", "cycle"):
+            if kind in ("all", "cycle", "both"):
                 cycles = self.s.effective_search(profile).max_cycles_per_run
                 for n in range(1, cycles + 1):  # keep going while each cycle still applies to something
                     parts.append(f"[cycle {n}] " + await self._search(session, profile, data))
                     parts.append(await self._apply(session, profile, data))
-                    if self._last_applied == 0:
+                    if self._applied_var.get() == 0:
                         break
             else:
+                if kind == "visibility":
+                    parts.append(await self._visibility(session, profile, data))
                 if kind == "search":
                     parts.append(await self._search(session, profile, data))
                 if kind == "apply":
                     parts.append(await self._apply(session, profile, data))
+        if kind == "both":
+            parts.append(await self._linkedin_cycle(profile, data, own_breaker=True))
         return "; ".join(parts)
+
+    async def _linkedin_cycle(self, profile: ProfileCfg, data: ProfileData, own_breaker: bool) -> str:
+        """One LinkedIn session: log in, search, apply. With own_breaker (inside a 'both' run) a LinkedIn problem is recorded on the
+        LinkedIn breaker and reported, but never fails the Naukri half of the run."""
+        cfg = self.s.effective_search(profile)
+        if not cfg.li_enabled:
+            if own_breaker:
+                return "linkedin: off for this user"
+            raise ConfigError("LinkedIn is switched off for this user: turn on 'Apply on LinkedIn too' (Edit user, LinkedIn)")
+        br = self.breaker_for(profile.name + ":linkedin")
+        if own_breaker and br.is_open():
+            return f"linkedin: paused by the circuit breaker for another {br.remaining_hours():.1f}h"
+        try:
+            async with LinkedInSession(self.s, profile) as session:
+                await li_login(session, self.s, self.notifier)
+                refreshed = await self._linkedin_refresh(session, profile)
+                _, summary = await self.linkedin.cycle(session, profile, data)
+                summary = f"{refreshed}; {summary}" if refreshed else summary
+            if own_breaker:
+                br.record_success()
+            return summary
+        except (BlockedError, ChallengeRequired) as e:
+            if not own_breaker:
+                raise
+            br.record_failure(str(e), severe=isinstance(e, BlockedError), cooldown_hours=getattr(e, "cooldown_hours", None))
+            await self.notifier.notify("challenge" if isinstance(e, ChallengeRequired) else "circuit_open", f"LinkedIn: {profile.name} needs attention", str(e))
+            return f"linkedin: {type(e).__name__}: {e}"
+        except ConfigError:
+            if not own_breaker:
+                raise
+            return "linkedin: no LinkedIn login saved for this user"
+
+    async def _linkedin_refresh(self, session, profile: ProfileCfg) -> str:
+        """Only for users who switched `li_update_profile` on: re-save the user's own headline (trailing '.' toggled), at most every
+        `refresh_every_minutes`. Never fails the run."""
+        if not self.s.effective_search(profile).li_update_profile:
+            return ""
+        every = self.s.effective_update(profile).refresh_every_minutes
+        key = f"li_profile_refreshed_at:{profile.name}"
+        if every and time.time() - float(self.repo.kv_get(key, "0") or 0) < every * 60 - 30:
+            return ""
+        self.repo.kv_set(key, str(time.time()))
+        from app.linkedin.profile_refresh import refresh_headline
+        try:
+            res = await refresh_headline(session.page, self.s.browser)
+        except (BlockedError, ChallengeRequired):
+            raise
+        except Exception as e:  # noqa: BLE001
+            res = f"failed: {type(e).__name__}: {str(e).split('Call log')[0].strip()[:140]}"
+        log.info("linkedin profile refresh", extra={"ctx": {"profile": profile.name, "result": res}})
+        return f"linkedin profile refresh: {res}"
+
+    async def _visibility(self, session: NaukriSession, profile: ProfileCfg, data: ProfileData) -> str:
+        """Read-only: measure what recruiters ask for in live listings for this user's titles, and write a visibility plan."""
+        from app.optimizer.market import scan_market
+        from app.optimizer.plan import build_plan, polish, save_plan
+        cfg = self.s.effective_search(profile)
+        set_stage("visibility:market scan")
+        stats = await scan_market(self.searcher, session.page, cfg, data)
+        plan = build_plan(data, stats, cfg.keywords)
+        if self.llm is not None and self.llm.name != "none":
+            plan = await polish(plan, data, self.llm)
+        folder = Path(profile.folder) if profile.folder else Path(self.s.storage.data_dir) / "profiles" / profile.name
+        save_plan(folder, plan)
+        return (f"visibility: {stats.jobs_scanned} listings scanned, your skills cover {plan['coverage_pct']}% of what they ask for, "
+                f"{len(plan['gaps'])} in-demand skills are not on your CV")
 
     async def _update(self, session: NaukriSession, profile: ProfileCfg, data: ProfileData) -> str:
         res = await self.updater.run(session, profile, data, self.s.effective_update(profile))
@@ -165,7 +244,7 @@ class Agent:
                 raise
             except Exception as e:  # noqa: BLE001
                 log.warning("NVites scan failed: %s", e)
-        if base.use_early_access:
+        if base.use_early_access and not base.early_access_share_all:  # share_all handles early access during the apply stage
             try:
                 ea = [j for j in await self.searcher.fetch_early_access(page)
                       if not self.repo.job_exists(profile.name, j.job_id)][:base.max_jobs_evaluated_per_run]
@@ -209,7 +288,7 @@ class Agent:
 
     async def _apply(self, session: NaukriSession, profile: ProfileCfg, data: ProfileData) -> str:
         cfg: SearchCfg = self.s.effective_search(profile)
-        self._last_applied = 0
+        self._applied_var.set(0)
         unlimited = 10 ** 9  # a cap of 0 means "no limit"
         per_day = cfg.max_applications_per_day or unlimited
         per_run = cfg.max_applications_per_run or unlimited
@@ -217,15 +296,36 @@ class Agent:
         if budget <= 0:
             return f"apply: daily limit reached ({cfg.max_applications_per_day})"
         queue = self.repo.queued_jobs(profile.name, min(budget, unlimited))
+        applier = self._applier_var.get() or self.applier
+        applier.external.configure(cfg.external_create_accounts, cfg.external_max_attempts, cfg.external_max_steps,
+                                   profile.folder or f"config/profiles/{profile.name}")
 
         applied, lines = 0, []
+        if cfg.use_early_access and cfg.early_access_share_all:
+            try:
+                set_stage("apply:early-access share-all")
+                early = await applier.share_all_early(session.page, cfg.company_blacklist, budget)
+                for job, res in early:
+                    if self.repo.job_exists(profile.name, job.job_id):
+                        if res.status in (m.APPLIED, m.FAILED):
+                            self.repo.set_job_status(profile.name, job.job_id, res.status, res.reason)
+                    else:
+                        self.repo.add_job(profile.name, job.to_dict(), res.status, None, res.reason)
+                    if res.status == m.APPLIED:
+                        applied += 1
+                        lines.append(f"[applied] {job.title} @ {job.company} - early access: interest shared")
+                n_ok = sum(r.status == m.APPLIED for _, r in early)
+                log.info("early-access share-all", extra={"ctx": {"cards": len(early), "shared": n_ok,
+                                                                  "already": sum(r.reason == "interest already shared" for _, r in early)}})
+                await session.save_state()
+                budget -= n_ok
+            except BlockedError:
+                raise
+            except Exception as e:  # noqa: BLE001 - early access must never break the main flow
+                log.warning("early-access share-all failed: %s", e)
         for row in queue:
             job = JobPosting(**{k: v for k, v in row["data"].items() if k in JobPosting.__dataclass_fields__})
             tag = f"{job.title} @ {job.company} (score {row['score']})"
-            if cfg.dry_run:
-                log.info("DRY RUN - would apply: %s %s", tag, job.url)
-                lines.append(f"[dry-run] {tag}")
-                continue
             result = await (self._applier_var.get() or self.applier).apply(session.page, job, data, profile.name, profile.resume_path, cfg.apply_on_company_site,
                                               cfg.external_exclude_companies)
             self.repo.set_job_status(profile.name, job.job_id, result.status, result.reason)
@@ -240,7 +340,6 @@ class Agent:
             await asyncio.sleep(random.uniform(lo, max(lo, hi)))
 
         if lines:
-            await self.notifier.notify("apply_summary", f"{profile.name}: {applied} applied" +
-                                       (" (dry run)" if cfg.dry_run else ""), "\n".join(lines))
-        self._last_applied = applied
-        return f"apply: {applied} applied of {len(queue)} queued" + (" (dry run)" if cfg.dry_run else "")
+            await self.notifier.notify("apply_summary", f"{profile.name}: {applied} applied", "\n".join(lines))
+        self._applied_var.set(applied)
+        return f"apply: {applied} applied of {len(queue)} queued"

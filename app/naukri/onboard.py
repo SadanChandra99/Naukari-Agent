@@ -131,7 +131,7 @@ class NaukriOnboarder:
 
     async def _skills(self, session: NaukriSession, data: ProfileData) -> str:
         from app.config import ProfileUpdateCfg
-        names = [s.name for s in sorted(data.skills, key=lambda s: -s.years)][:20]
+        names = [s.name for s in sorted(data.skills, key=lambda s: -(s.years or 0))][:20]
         cfg = ProfileUpdateCfg(skills_to_add=names)
         return await self.updater._skills(session, data, cfg, add=True, remove=False)
 

@@ -9,7 +9,7 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 > - Keep intervals long (profile refresh ≥ 12 h, search ≥ 4 h, apply ≥ 2 h) and daily limits low (≤ 15 applications/day).
 > - Keep `active_hours`, `jitter_minutes` and the circuit breaker enabled.
 > - Never put untrue information in headlines, summaries or answers. The agent only answers from your `profile_data.yaml`.
-> - Start with `dry_run: true` (the default) and review the logs before going live.
+> - Every run is live (there is no dry-run mode): applications are really submitted. Keep the daily caps modest at first and review the logs.
 >
 > This project does **not** solve or bypass CAPTCHAs. When one appears it pauses (headed: waits for you) and notifies you.
 
@@ -22,11 +22,15 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 ./start-frontend.sh     # terminal 2: starts the UI; open http://localhost:5742 (the access token is pre-filled)
 ```
 Then in the browser: **Add user** (upload a CV or type the details) -> enter the Naukri login -> pick CTC, notice period and
-locations -> **Run**: tick several users to run them at the same time, start in **dry-run**, and switch to **LIVE** only when you
-are happy (you must approve the user and type `LIVE`). Details, screenshots placeholders, architecture and troubleshooting:
+locations -> **Run**: tick several users to run them at the same time, press **Start applying** (it applies for real; the Applied jobs list on the Dashboard fills in as it goes; there is no preview mode). Details, screenshots placeholders, architecture and troubleshooting:
 **[docs/UI.md](docs/UI.md)**. `./start-frontend.sh --build` builds the UI once so the backend serves everything on one port.
 
 > **Step-by-step guide (Ollama install, API keys, local run, Docker, every cloud): [docs/SETUP.md](docs/SETUP.md)**
+
+## LinkedIn (optional, per user)
+The same agent can also apply on **LinkedIn** (Easy Apply, plus "Apply" jobs that open the employer's own site, filled from your profile data).
+It is read-only on your LinkedIn profile, asks you in **Needs your input** instead of guessing, and is switched on per user (Edit user ->
+LinkedIn). **Read the risk note first** (automation can get a LinkedIn account restricted): [docs/LINKEDIN.md](docs/LINKEDIN.md).
 
 ## Beginner guide: run it step by step (Windows, macOS, Linux)
 
@@ -69,12 +73,11 @@ For a second person use `NAUKRI_EMAIL_FRIEND=` and `NAUKRI_PASSWORD_FRIEND=` (se
 3. Open **`config/config.yaml`** and set under `profiles:` the `resume_path` (your resume's file name) and under `search:`
    your job titles (`keywords`), `locations`, `experience_min/max` and `salary_min_lpa`.
 
-### Step 5: check, test, then run for real
+### Step 5: check, then run
 Use the Python inside `.venv` (Windows: `.venv\Scripts\python`, macOS/Linux: `.venv/bin/python`):
 ```
 .venv\Scripts\python -m app --check                              # 1. validates your files
-.venv\Scripts\python -m app --once all --dry-run --headed --force # 2. test: browser opens, NOTHING is submitted
-.venv\Scripts\python -m app --once all --live --force             # 3. REAL: updates profile, applies, shares interest in early-access roles
+.venv\Scripts\python -m app --once all --headed --force           # 2. REAL: updates profile, applies, shares interest in early-access roles
 ```
 The first time, Naukri may show an OTP or CAPTCHA: solve it in the browser window; the session is then saved.
 Results: the console log, the `data/logs` folder, and Naukri's own page https://www.naukri.com/myapply/historypage.
@@ -109,15 +112,15 @@ cp ~/Downloads/Jane_Doe_CV.pdf config/resumes/inbox/
 For each new `.pdf`/`.docx` (processed once it stops changing; duplicates are detected by hash) the agent:
 1. extracts name, contact, experience, skills (years only from roles that use them), education - heuristics + optional LLM pass
    whose output must appear verbatim in the CV;
-2. creates `config/profiles/<Name_From_CV>/` with `profile_data.yaml`, `resume.*`, `.env`, `overrides.yaml (approved: false)`,
+2. creates `config/profiles/<Name_From_CV>/` with `profile_data.yaml`, `resume.*`, `.env`, `overrides.yaml`,
    `extraction_report.json`, `onboarding_state.json` (re-dropping a CV for an existing user writes `profile_data.proposed.yaml`
    and never overwrites your edits);
 3. needs `NAUKRI_EMAIL` / `NAUKRI_PASSWORD` in that folder's `.env` (otherwise state `awaiting_credentials` + notification);
 4. logs in, and fills **empty** Naukri sections (resume, headline, summary, skills, employment, education) - existing text is
    never overwritten; with `onboarding.register_if_missing: true` it also tries registration (OTP/CAPTCHA still need you:
    run with `--headed`);
-5. starts that user's agent in **dry-run**. Applications stay off until you review `profile_data.yaml`, delete every
-   `TODO(user)` (CTC, notice period, relocation... are never guessed), and set `approved: true` in `overrides.yaml` (no restart needed).
+5. starts that user's agent, which applies for real. Review `profile_data.yaml` and add what a CV cannot hold (CTC, notice period, relocation:
+   never guessed; jobs that ask for them are skipped until you do).
 Flags: `--once` (process the inbox now), `--no-naukri` (extract only), `--headed`. Settings: `onboarding:` in `config.yaml`.
 The Naukri registration / employment / education form selectors are best-effort: do one headed run and tune `selectors.py`.
 
@@ -128,11 +131,13 @@ questions from it automatically (CTC, notice period, "can you join immediately",
 python scripts/set_answers.py Jane_Doe        # prompts; or pass --current-ctc 12 --expected-ctc 18 --notice-days 30 --relocate yes
 python -m app --check --profile Jane_Doe      # warns about anything still unset
 ```
-Defaults when a profile doesn't set them: **current CTC 15 LPA, expected = current, immediate joiner (0 days), willing to relocate**.
-New CV users also get `Hyderabad` first in `preferred_locations` and in their `search.locations` (`onboarding.search_locations`),
-and `onboarding.auto_approve: true` makes them apply live immediately instead of dry-run.
-No question is ever skipped (`qa.unanswerable_policy: use_default`): profile rules -> cache -> LLM (even low confidence) ->
-built-in defaults (text/textarea "Please refer to my resume.", number 0, yes/no Yes, else the first real option; override in `qa.default_answers`).
+**Nothing here is guessed.** A CV cannot contain current / expected CTC or notice period, so they stay **unset** until the user
+enters them (UI: Edit user -> Preferences). A screening question that needs an unset fact is not answered and that job is skipped,
+instead of being answered with a made-up number. The same goes for a skill that is listed without a duration ("how many years?").
+Search titles, cities and the experience range come from the user's own CV (any profession) and are editable; the global config holds
+only neutral defaults. New CV users apply live immediately.
+Unanswerable questions: profile rules -> cache -> LLM -> `qa.unanswerable_policy` (default `skip_job`; `use_default` fills generic
+answers instead, override them in `qa.default_answers`).
 Add one-off answers under `custom_answers` (regex -> answer); they always win.
 
 ### Running two profiles at once
@@ -229,12 +234,12 @@ make setup                      # copies config.example.yaml -> config/config.ya
 # 4. LLM (free & offline): install Ollama from https://ollama.com/download, then
 ollama pull llama3.1:8b         # or: make pull-model MODEL=qwen2.5:7b
 
-# 5. validate, then do a headed dry run
+# 5. validate, then run once with a visible browser
 make check
-make dry                        # one full pass, visible browser, NOTHING is submitted
+make live                       # one full pass, visible browser (applies for real)
 ```
 
-Without `make`: `python -m app --check`, `python -m app --once all --dry-run --headed --force`.
+Without `make`: `python -m app --check`, `python -m app --once all --headed --force`.
 
 ### CLI
 
@@ -243,25 +248,23 @@ Without `make`: `python -m app --check`, `python -m app --once all --dry-run --h
 | `python -m app` | daemon: scheduler (+ control API if `api.enabled`) |
 | `python -m app --once all\|update\|search\|apply` | one pass then exit (cron, CI, Cloud Run Jobs). Honors active hours/run cap unless `--force` |
 | `--profile me --profile friend` / `--profile me,friend` / `--profile all` | run profiles **in sequence** |
-| `--dry-run` / `--live` | override `search.dry_run` for this invocation |
 | `--headed` | show the browser (rejected when `APP_ENV=cloud`) |
 | `--check` | validate config, profile data and credentials, then exit |
 
-## First-run checklist (dry-run first)
+## First-run checklist
 
 1. [ ] `make check` prints `OK profile …` and `OK config …` (credentials + profile data valid).
-2. [ ] `search.dry_run: true` (default). Confirm in the startup log line: `dry_run=True`.
-3. [ ] `make dry` with a **headed** browser. Log in; if CAPTCHA/OTP appears, solve it — cookies are saved to
+2. [ ] Remember: every run is live and really submits applications. Set conservative caps first (step 8).
+3. [ ] `make live` with a **headed** browser. Log in; if CAPTCHA/OTP appears, solve it — cookies are saved to
        `data/sessions/me/state.json` and reused afterwards.
 4. [ ] Watch the log: login detected? listings found? If `0 found` or `login form not found`, fix selectors (see Troubleshooting).
-5. [ ] Inspect what would be applied: `sqlite3 data/naukri_agent.db "select score,title,company,status,reason from jobs order by id desc limit 30"`.
+5. [ ] Inspect what was found and queued: `sqlite3 data/naukri_agent.db "select score,title,company,status,reason from jobs order by id desc limit 30"`.
        Tune `min_match_score`, keywords, `exclude_keywords` until the queue looks right.
 6. [ ] Run `make update` once (profile refresh) and check your Naukri profile shows a sensible headline/last-updated.
 7. [ ] Review Q&A decisions: `sqlite3 data/naukri_agent.db "select question,answer,source,action from qa_log order by id desc"`.
        Add recurring answers under `custom_answers` in `profile_data.yaml`. Pick `qa.unanswerable_policy`.
 8. [ ] Set conservative limits: `max_applications_per_day ≤ 15`, `max_applications_per_run ≤ 5`, active hours on.
-9. [ ] Go live for **one** supervised run: `make live` (headed). Verify the applications on Naukri.
-10. [ ] Only then set `search.dry_run: false` (or `DRY_RUN=false`) and start the daemon: `make run`.
+9. [ ] Verify the applications on Naukri, then start the daemon: `make run`.
 
 ---
 
@@ -270,7 +273,7 @@ Without `make`: `python -m app --check`, `python -m app --once all --dry-run --h
 - `config/config.yaml` (from `config.example.yaml`, fully commented) + `.env` for secrets. **Environment variables override YAML.**
 - Any key: `NA_<SECTION>__<KEY>=value` (value parsed as YAML), e.g. `NA_LLM__PROVIDER=groq`, `NA_SEARCH__MIN_MATCH_SCORE=80`,
   `NA_SEARCH__KEYWORDS="[Go Developer, Rust Developer]"`, `NA_LLM__OLLAMA__BASE_URL=http://ollama:11434`.
-  Shortcuts: `APP_ENV`, `ACTIVE_PROFILE`, `LLM_PROVIDER`, `DRY_RUN`, `HEADLESS`, `CONFIG_FILE`.
+  Shortcuts: `APP_ENV`, `ACTIVE_PROFILE`, `LLM_PROVIDER`, `HEADLESS`, `CONFIG_FILE`.
 - Typos in `config.yaml` are rejected at startup (unknown keys are errors).
 - Passwords/keys are only ever read from env and are redacted from all logs.
 
@@ -359,7 +362,7 @@ Set `resume_path: config/resumes/<name>.pdf` in the profile.
 
 ## Cloud deployment
 
-Always run **exactly one** instance per Naukri account. Start every deployment with `NA_SEARCH__DRY_RUN=true`.
+Always run **exactly one** instance per Naukri account. Every run is live; start with small daily caps.
 Config files for all of these are in `deploy/`.
 
 **Docker on any VPS** (Hetzner, DigitalOcean, EC2, …): install Docker, clone, create `.env` + `config/config.yaml`, then
@@ -385,7 +388,7 @@ Scheduler (commands at the top of the file).
 
 **GitHub Actions cron (lightweight)** – `.github/workflows/naukri-agent.yml` runs one pass on a schedule, restoring/saving
 `data/` via `actions/cache`. Use a **private** repo and store config as secrets (see header of the workflow). It runs
-dry-run unless you trigger it manually with `live=true` or set the repo variable `NAUKRI_LIVE=true`.
+live (it really applies) on each scheduled or manual run.
 Caveat: no CAPTCHA solving there, and the cache can be evicted after 7 idle days.
 
 ## Control API
@@ -434,13 +437,13 @@ make test        # or: .venv/bin/python -m pytest
 ```
 Covers config loading/overrides, the matcher (filters, scoring, LLM borderline blending), Q&A rules/cache/policies, and the
 Naukri listing/detail parsers using mocked HTML pages. Playwright interaction code (login, apply chatbot) needs the live
-site and is verified through the headed dry run.
+site and is verified through a headed run.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `login form not found` / `0 listings` | Selectors drifted. Run headed (`make dry`), inspect the element, add the new selector at the **top** of the key in `config/selectors.override.yaml`. |
+| `login form not found` / `0 listings` | Selectors drifted. Run headed (`make live`), inspect the element, add the new selector at the **top** of the key in `config/selectors.override.yaml`. |
 | CAPTCHA/OTP every run | Log in headed once so cookies persist; lower frequency; check you are not running two copies. |
 | `circuit breaker open` | A block or repeated failures were detected. Inspect logs, wait, or `POST /agent/reset-breaker`. Reduce limits. |
 | `ollama unreachable` | `ollama serve` running? In Docker use `NA_LLM__OLLAMA__BASE_URL=http://ollama:11434` and the `ollama` profile. `ollama pull <model>`. |

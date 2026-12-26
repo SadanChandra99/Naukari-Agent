@@ -1,0 +1,11 @@
+# Copy to selectors.linkedin.override.yaml. Entries are tried BEFORE the built-in selectors for the same key (see app/linkedin/selectors.py).
+# li_easy_apply_* keys: li_apply_button, li_modal, li_modal_next, li_modal_review, li_modal_submit, li_modal_dismiss, li_modal_discard,
+#                       li_modal_error, li_modal_success, li_resume_selected, li_follow_company
+# search / detail:      li_results_list, li_card, li_card_title, li_card_company, li_card_location, li_card_posted, li_detail_description,
+#                       li_detail_apply, li_detail_meta (the li_card* / li_detail* keys are plain CSS)
+# login:                li_login_username, li_login_password, li_login_submit, li_login_error, li_logged_in_marker, li_challenge
+#
+# li_apply_button:
+#   - "button.jobs-apply-button--top-card"
+# li_modal_submit:
+#   - "button[aria-label='Submit application']"

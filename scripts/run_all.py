@@ -19,10 +19,10 @@ args = [a for a in sys.argv[1:] if not a.startswith("--")]
 dash = "--dashboard" in sys.argv
 watch = "--watch" in sys.argv  # also run the CV inbox watcher (config/resumes/inbox/): new CV -> new user -> profile
 names = args or [p.name for p in load_settings().profiles if p.enabled]
-procs = [subprocess.Popen([sys.executable, "-m", "app", "--live", "--profile", n], cwd=ROOT) for n in names]
+procs = [subprocess.Popen([sys.executable, "-m", "app", "--profile", n], cwd=ROOT) for n in names]
 if dash:  # web UI on :8080 (DASHBOARD_PORT / DASHBOARD_TOKEN), read-only
     procs.append(subprocess.Popen([sys.executable, "-m", "app.dashboard"], cwd=ROOT))
-if watch:  # onboards new CVs and starts their agents itself (dry-run until the owner sets approved: true)
+if watch:  # onboards new CVs and starts their agents itself
     procs.append(subprocess.Popen([sys.executable, "-m", "app.onboarding", "--watch"], cwd=ROOT))
 print("running:", names, "- Ctrl+C to stop")
 try:

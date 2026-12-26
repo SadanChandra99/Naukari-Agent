@@ -1,19 +1,20 @@
-# Template for new users (the UI and scripts/add_user.py copy this). Anything left out uses the defaults below.
+# Template for new users (the UI and scripts/add_user.py copy this).
+# Only fill in what is true. Anything left out is NEVER guessed: screening questions that need it cause that job to be skipped.
 name: Your Name
 email: you@example.com
 phone: "9999999999"
 total_experience_years: 0
-current_ctc_lpa: 15          # default
-expected_ctc_lpa: 15         # default = same as current
-notice_period_days: 0        # default: immediate joiner
+# current_ctc_lpa: 12        # annual, in lakhs
+# expected_ctc_lpa: 15
+# notice_period_days: 30     # 0 = immediate joiner
 serving_notice: false
-location: Hyderabad
-preferred_locations: [Hyderabad]
+location: ""                 # your current city
+preferred_locations: []
 current_company: ""
 current_role: ""
-willing_to_relocate: true
-skills:
-  - {name: Python, years: 1}
-education:
-  - {degree: B.Tech, field: Computer Science}
+target_roles: []             # job titles you are aiming for (also used as search keywords if you set none)
+willing_to_relocate: false
+notes: ""                    # free text: "remote only", "no night shifts", "startups preferred" ...
+skills: []                   # e.g. [{name: SEO, years: 4}, Copywriting]   (no years = listed, duration unknown)
+education: []
 custom_answers: []

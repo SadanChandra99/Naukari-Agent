@@ -2,7 +2,7 @@
 
 Storage (per user, in config/profiles/<name>/):
   profile_data.yaml  - facts the agent answers with: CTC, notice period, relocation, locations ... (comments preserved)
-  overrides.yaml     - how it searches / whether it may apply live: `search:` overrides, `approved:`, `enabled:`
+  overrides.yaml     - how it searches / whether it may apply live: `search:` overrides, `enabled:`
   .env               - NAUKRI_EMAIL / NAUKRI_PASSWORD (write-only through the API; chmod 600)
 
 `ProfileParams` is both the validation model and the source of the form schema the frontend renders.
@@ -19,7 +19,7 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.config import DEFAULT_CTC_LPA, ProfileData, SearchCfg
+from app.config import ProfileData, SearchCfg
 from app.errors import ConfigError
 
 NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -42,30 +42,51 @@ class ProfileParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # --- about you (answers to recruiter questions) ---
-    current_ctc_lpa: float | None = F(DEFAULT_CTC_LPA, "Current CTC (LPA)", "Your details", "profile", "Annual salary in lakhs.", ge=0, le=500)
-    expected_ctc_lpa: float | None = F("same as current", "Expected CTC (LPA)", "Your details", "profile", "Leave empty to use your current CTC.", ge=0, le=500)
-    notice_period_days: int | None = F(0, "Notice period (days)", "Your details", "profile", "0 = immediate joiner.", ge=0, le=180)
+    current_ctc_lpa: float | None = F(None, "Current CTC (LPA)", "Your details", "profile", "Annual salary in lakhs. Never guessed: if empty, jobs that ask for it are skipped.", ge=0, le=500)
+    expected_ctc_lpa: float | None = F(None, "Expected CTC (LPA)", "Your details", "profile", "Never guessed: if empty, jobs that ask for it are skipped.", ge=0, le=500)
+    notice_period_days: int | None = F(None, "Notice period (days)", "Your details", "profile", "0 = immediate joiner. Never guessed: if empty, jobs that ask for it are skipped.", ge=0, le=180)
     serving_notice: bool | None = F(False, "Currently serving notice", "Your details", "profile")
-    willing_to_relocate: bool | None = F(True, "Willing to relocate", "Your details", "profile")
-    location: str | None = F("Hyderabad", "Current city", "Your details", "profile", max_length=60)
-    preferred_locations: list[str] | None = F(["Hyderabad"], "Preferred locations (first = primary)", "Where to apply", "profile", max_length=10)
+    willing_to_relocate: bool | None = F(False, "Willing to relocate", "Your details", "profile")
+    location: str | None = F("", "Current city", "Your details", "profile", max_length=60)
+    preferred_locations: list[str] | None = F([], "Preferred locations (first = primary)", "Where to apply", "profile", max_length=10)
+    address_line: str | None = F("", "Address (company-site forms)", "Company-site applications", "profile", "Leave empty to use your city, state and pincode.", max_length=200)
+    city: str | None = F("same as current city", "City", "Company-site applications", "profile", max_length=60)
+    state: str | None = F("from the city", "State", "Company-site applications", "profile", max_length=60)
+    pincode: str | None = F("from the city", "Pincode", "Company-site applications", "profile", "6 digits.", pattern=r"^\d{6}$")
+    gender: str | None = F("prefer not to say", "Gender (only if a form needs it)", "Company-site applications", "profile", max_length=30)
+    date_of_birth: str | None = F("never invented", "Date of birth (YYYY-MM-DD)", "Company-site applications", "profile", "Needed only by forms that require it; those forms stop for review if empty.", max_length=10)
+    external_create_accounts: bool | None = F(True, "Create / use accounts on company sites", "Company-site applications", "search", "Needed by sites that make you register before applying. The password is generated and kept on this computer.")
     # --- search ---
-    keywords: list[str] | None = F([], "Job titles / keywords", "What to apply for", "search", "e.g. Java Developer, Backend Engineer.", max_length=15)
-    locations: list[str] | None = F(["Hyderabad"], "Search locations (first = primary)", "Where to apply", "search", max_length=10)
+    keywords: list[str] | None = F([], "Job titles / keywords", "What to apply for", "search", "The job titles to search for, e.g. the role you want next. Taken from your CV; edit freely.", max_length=15)
+    locations: list[str] | None = F([], "Search locations (first = primary)", "Where to apply", "search", max_length=10)
     experience_min: float | None = F(0, "Min experience (years)", "What to apply for", "search", ge=0, le=40)
     experience_max: float | None = F(40, "Max experience (years)", "What to apply for", "search", ge=0, le=40)
     salary_min_lpa: float | None = F(None, "Minimum salary (LPA)", "What to apply for", "search", "Skip jobs that state a lower salary.", ge=0, le=500)
     min_match_score: int | None = F(70, "Minimum match score (0-100)", "What to apply for", "search", "Higher = fewer, better-matching jobs.", ge=0, le=100)
+    company_whitelist: list[str] | None = F([], "Preferred companies (scored higher)", "What to apply for", "search", "Optional. Jobs at these companies get a score bonus.", max_length=100)
+    notes: str | None = F("", "Anything else the agent should know", "What to apply for", "profile", "Free text, e.g. 'remote only', 'no night shifts', 'startups preferred'. Used to judge job fit; never used to invent facts about you.", max_length=600)
     exclude_keywords: list[str] | None = F([], "Words to avoid in titles", "What to apply for", "search", max_length=30)
     company_blacklist: list[str] | None = F([], "Never apply to these companies", "What to apply for", "search", max_length=100)
     apply_on_company_site: bool | None = F(True, "Also apply on company websites", "Limits", "search")
     max_applications_per_day: int | None = F(0, "Max applications per day (0 = no limit)", "Limits", "search", ge=0, le=1000)
     max_applications_per_run: int | None = F(0, "Max applications per run (0 = no limit)", "Limits", "search", ge=0, le=1000)
+    # --- LinkedIn (read-only on the profile: it only searches and applies) ---
+    li_enabled: bool | None = F(False, "Apply on LinkedIn too", "LinkedIn", "search", "Needs the LinkedIn login (Edit user). The agent never edits your LinkedIn profile.")
+    li_keywords: list[str] | None = F([], "LinkedIn job titles", "LinkedIn", "search", "Empty = the job titles above.", max_length=15)
+    li_locations: list[str] | None = F([], "LinkedIn locations", "LinkedIn", "search", "Empty = the search locations above. Add 'Remote' style countries/cities as LinkedIn writes them.", max_length=10)
+    li_work_modes: list[str] | None = F([], "Work modes", "LinkedIn", "search", "Any of: remote, hybrid, on-site. Empty = any.", max_length=3)
+    li_experience_levels: list[str] | None = F([], "Seniority levels", "LinkedIn", "search", "Any of: internship, entry, associate, mid-senior, director, executive. Empty = chosen from your years of experience.", max_length=6)
+    li_easy_apply: bool | None = F(True, "Use LinkedIn Easy Apply", "LinkedIn", "search")
+    li_external_apply: bool | None = F(True, "Also apply on company websites", "LinkedIn", "search", "Follows LinkedIn's Apply button to the employer / ATS site and fills the form from your data. Asks you when something is missing.")
+    li_create_accounts: bool | None = F(False, "Create accounts on company sites when needed", "LinkedIn", "search", "Off = jobs whose site demands an account are left for you ('Finish manually'). On = the agent registers with your email and a generated password kept on this computer.")
+    li_skip_sites: list[str] | None = F([], "Never apply on these sites", "LinkedIn", "search", "Company site or ATS names, e.g. workday, taleo, example.com.", max_length=30)
+    li_titles_per_run: int | None = F(4, "Job titles searched per run", "LinkedIn", "search", "A run searches this many of your titles (every city), then the next run takes the next ones, so every title gets its turn without one run taking an hour.", ge=1, le=15)
+    li_max_applications_per_day: int | None = F(15, "LinkedIn applications per day (0 = no limit)", "LinkedIn", "search", "Keep this low: LinkedIn restricts accounts that look automated.", ge=0, le=200)
+    li_max_applications_per_run: int | None = F(5, "LinkedIn applications per run (0 = no limit)", "LinkedIn", "search", ge=0, le=100)
     # --- control ---
-    approved: bool | None = F(False, "Allowed to apply for real", "Safety", "overrides", "Off = dry-run only (nothing is submitted).")
     enabled: bool | None = F(True, "Enabled", "Safety", "overrides")
 
-    @field_validator("preferred_locations", "locations", "keywords", "exclude_keywords", "company_blacklist", mode="before")
+    @field_validator("preferred_locations", "locations", "keywords", "exclude_keywords", "company_blacklist", "company_whitelist", "li_keywords", "li_locations", "li_work_modes", "li_experience_levels", "li_skip_sites", mode="before")
     @classmethod
     def _clean_list(cls, v: Any) -> Any:
         if v is None:
@@ -76,6 +97,20 @@ class ProfileParams(BaseModel):
         if any(len(x) > 80 for x in out):
             raise ValueError("items must be shorter than 80 characters")
         return list(dict.fromkeys(out))
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def _dob(cls, v: str | None) -> str | None:
+        if v in (None, ""):
+            return v
+        from datetime import date
+        try:
+            d = date.fromisoformat(v)
+        except ValueError as e:
+            raise ValueError("use the format YYYY-MM-DD") from e
+        if d >= date.today():
+            raise ValueError("date of birth must be in the past")
+        return v
 
     @model_validator(mode="after")
     def _range(self) -> "ProfileParams":
@@ -157,7 +192,7 @@ class ProfileStore:
         text = tpl.read_text(encoding="utf-8") if tpl.exists() else "name: Your Name\ntotal_experience_years: 0\n"
         text = set_field(text, "name", display_name or d.name.replace("_", " "))
         (d / "profile_data.yaml").write_text(text, encoding="utf-8")
-        (d / "overrides.yaml").write_text("approved: false\n", encoding="utf-8")  # dry-run until the owner approves
+        (d / "overrides.yaml").write_text("{}\n", encoding="utf-8")
         env = d / ".env"
         env.write_text("NAUKRI_EMAIL=\nNAUKRI_PASSWORD=\n", encoding="utf-8")
         env.chmod(0o600)
@@ -186,14 +221,18 @@ class ProfileStore:
         values: dict[str, Any] = {
             "current_ctc_lpa": pd.current_ctc_lpa, "expected_ctc_lpa": pd.expected_ctc_lpa, "notice_period_days": pd.notice_period_days,
             "serving_notice": pd.serving_notice, "willing_to_relocate": pd.willing_to_relocate, "location": pd.location,
-            "preferred_locations": pd.preferred_locations or [pd.location],
-            "approved": bool(ov.get("approved", True)), "enabled": bool(ov.get("enabled", True)),
+            "preferred_locations": pd.preferred_locations or ([pd.location] if pd.location else []), "notes": pd.notes,
+            "address_line": pd.address_line, "city": pd.city, "state": pd.state, "pincode": pd.pincode, "gender": pd.gender,
+            "date_of_birth": pd.date_of_birth,
+            "enabled": bool(ov.get("enabled", True)),
         }
         for k in ("keywords", "locations", "experience_min", "experience_max", "salary_min_lpa", "min_match_score", "exclude_keywords",
-                  "company_blacklist", "apply_on_company_site", "max_applications_per_day", "max_applications_per_run"):
+                  "company_blacklist", "company_whitelist", "li_enabled", "li_keywords", "li_locations", "li_work_modes",
+                  "li_experience_levels", "li_easy_apply", "li_external_apply", "li_create_accounts", "li_skip_sites", "li_titles_per_run", "li_max_applications_per_day", "li_max_applications_per_run",
+                  "apply_on_company_site", "external_create_accounts", "max_applications_per_day", "max_applications_per_run"):
             values[k] = search.get(k, getattr(base, k, None))
         fields = ProfileParams.model_fields
-        defaulted = [k for k in values if k not in ("approved", "enabled") and (
+        defaulted = [k for k in values if k != "enabled" and (
             ((fields[k].json_schema_extra or {}).get("target") == "profile" and k not in prof)
             or ((fields[k].json_schema_extra or {}).get("target") == "search" and k not in search))]
         return {"values": values, "defaulted": defaulted, "display_name": pd.name}
@@ -234,17 +273,24 @@ class ProfileStore:
         return self.read(name)
 
     # ---- credentials (write-only) ------------------------------------------------- #
-    def set_credentials(self, name: str, email: str, password: str) -> None:
+    def set_credentials(self, name: str, email: str, password: str, platform: str = "naukri") -> None:
+        """Write one platform's login into the user's private .env, keeping the other platform's login untouched."""
         if "\n" in email + password or "\r" in email + password:
             raise ConfigError("credentials must be single-line")
+        if platform not in ("naukri", "linkedin"):
+            raise ConfigError(f"unknown platform '{platform}'")
+        pre = platform.upper()
         env = self.folder(name) / ".env"
-        env.write_text(f"NAUKRI_EMAIL={email}\nNAUKRI_PASSWORD={_quote(password)}\n", encoding="utf-8")
+        keep = [ln for ln in (env.read_text(encoding="utf-8").splitlines() if env.exists() else [])
+                if ln.strip() and not ln.startswith((f"{pre}_EMAIL=", f"{pre}_PASSWORD="))]
+        env.write_text("\n".join([*keep, f"{pre}_EMAIL={email}", f"{pre}_PASSWORD={_quote(password)}"]) + "\n", encoding="utf-8")
         env.chmod(0o600)
 
     def credentials_status(self, name: str) -> dict[str, bool]:
         env = self.folder(name) / ".env"
         v = dotenv_values(env) if env.exists() else {}
-        return {"email_set": bool(v.get("NAUKRI_EMAIL")), "password_set": bool(v.get("NAUKRI_PASSWORD"))}
+        return {"email_set": bool(v.get("NAUKRI_EMAIL")), "password_set": bool(v.get("NAUKRI_PASSWORD")),
+                "linkedin_email_set": bool(v.get("LINKEDIN_EMAIL")), "linkedin_password_set": bool(v.get("LINKEDIN_PASSWORD"))}
 
 
 def _quote(v: str) -> str:

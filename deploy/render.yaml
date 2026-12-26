@@ -12,7 +12,6 @@ services:
       - {key: APP_ENV, value: cloud}
       - {key: NA_API__PORT, value: "10000"}       # Render's default web port
       - {key: LLM_PROVIDER, value: groq}
-      - {key: NA_SEARCH__DRY_RUN, value: "true"}  # flip to "false" only after a clean dry run
       - {key: CONFIG_YAML_B64, sync: false}
       - {key: PROFILE_DATA_B64_ME, sync: false}
       - {key: RESUME_B64_ME, sync: false}

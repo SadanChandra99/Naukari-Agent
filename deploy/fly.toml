@@ -10,7 +10,6 @@ primary_region = "bom"
 [env]
   APP_ENV = "cloud"
   LLM_PROVIDER = "groq"
-  NA_SEARCH__DRY_RUN = "true"       # set to "false" after a clean dry run
 
 [mounts]
   source = "agent_data"

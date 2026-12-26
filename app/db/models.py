@@ -7,7 +7,9 @@ APPLIED = "applied"
 SKIPPED = "skipped"  # filtered out / low score
 EXTERNAL = "external"  # "Apply on company site" - never auto-applied
 FAILED = "failed"
-NEEDS_REVIEW = "needs_review"  # a question needed a human
+NEEDS_REVIEW = "needs_review"  # a CAPTCHA / account wall / unclear page needed a human
+NEEDS_INPUT = "needs_input"  # a required question could not be answered truthfully: waiting in the "Needs your input" inbox
+PLATFORMS = ("naukri", "linkedin")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -85,5 +87,30 @@ CREATE TABLE IF NOT EXISTS runs (
     finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_runs_profile ON runs(profile, started_at);
+"""),
+    (2, """
+ALTER TABLE jobs ADD COLUMN platform TEXT NOT NULL DEFAULT 'naukri';
+UPDATE jobs SET platform='linkedin' WHERE job_id LIKE 'li:%';
+CREATE INDEX IF NOT EXISTS idx_jobs_platform ON jobs(profile, platform, status);
+CREATE TABLE IF NOT EXISTS pending_questions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile     TEXT NOT NULL,
+    platform    TEXT NOT NULL DEFAULT 'linkedin',
+    job_id      TEXT NOT NULL,
+    job_title   TEXT,
+    company     TEXT,
+    url         TEXT,
+    question    TEXT NOT NULL,
+    input_type  TEXT,
+    options     TEXT,
+    cache_key   TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'open',
+    answer      TEXT,
+    remember    TEXT,
+    created_at  TEXT NOT NULL,
+    answered_at TEXT,
+    UNIQUE(profile, job_id, cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_pending_status ON pending_questions(profile, status);
 """),
 ]

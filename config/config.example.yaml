@@ -8,27 +8,21 @@
 
 app_env: local            # local | cloud  (override with APP_ENV)
 context_file: CONTEXT.md   # standing requirements; its LLM brief is injected into the AI prompts (see CONTEXT.md)
-active_profile: me        # which profile the daemon runs (override: ACTIVE_PROFILE or --profile)
+active_profile: ""        # which profile the daemon runs; empty = the first enabled user (override: ACTIVE_PROFILE or --profile)
 
 # ----------------------------------------------------------------------------
 # Profiles. Add a friend by copying the block + creating config/profiles/<name>/
 # Credentials come from env: NAUKRI_EMAIL_<NAME> and NAUKRI_PASSWORD_<NAME>
 # (or set email_env / password_env explicitly). Sessions are stored per profile.
 # ----------------------------------------------------------------------------
-profiles:
-  - name: me
-    enabled: true
-    resume_path: config/resumes/me.pdf
-    profile_data_path: config/profiles/me/profile_data.yaml
-    # skills_file: config/profiles/me/skills.txt     # optional extra skills ("name" or "name: years")
-    search: {}              # per-profile overrides of the global `search:` block below
-    profile_update: {}      # per-profile overrides of `profile_update:`
-  # - name: friend
-  #   resume_path: config/resumes/friend.pdf
-  #   profile_data_path: config/profiles/friend/profile_data.yaml
+# Users are normally added from the web UI (upload a CV, set preferences). Each user is a folder config/profiles/<name>/ and is
+# discovered automatically, so this list can stay empty. Use it only to override a user's settings by hand:
+profiles: []
+  # - name: jane
+  #   resume_path: config/resumes/jane.pdf
   #   search:
-  #     keywords: ["Java Developer"]
-  #     locations: ["Hyderabad"]
+  #     keywords: ["Digital Marketing Manager"]
+  #     locations: ["Mumbai"]
   #     min_match_score: 75
 
 # ----------------------------------------------------------------------------
@@ -67,38 +61,46 @@ profile_update:
 # ----------------------------------------------------------------------------
 # Job search + apply
 # ----------------------------------------------------------------------------
+# NOTE: everything profession- or person-specific (keywords, locations, experience range, salary floor, preferred / avoided
+# companies, exclude words) is a PER-USER setting, created from the user's CV and edited in the UI (overrides.yaml `search:`).
+# The values below are neutral defaults for every user.
 search:
-  keywords: ["Java Developer", "Java Spring Boot Developer", "Backend Engineer", "Software Development Engineer", "SDE 2 Java", "Senior Software Engineer Java"]
+  keywords: []                       # empty = the user's own titles from the CV
   skills: []                         # extra skills for matching (profile_data.yaml skills are always used)
-  experience_min: 3                  # years; job experience ranges must overlap [min, max]
-  experience_max: 7
-  locations: ["Hyderabad", "Bengaluru", "Pune", "Chennai"]
-  salary_min_lpa: 20                 # jobs that state a max salary below this are skipped (undisclosed = kept)
+  experience_min: null               # years; job experience ranges must overlap [min, max] (onboarding sets this from the CV)
+  experience_max: null
+  locations: []                      # empty = the user's current city
+  salary_min_lpa: null               # jobs that state a max salary below this are skipped (undisclosed = kept)
   salary_max_lpa: null
   job_type: []                       # e.g. ["full time", "permanent"]; only enforced when the job states one
   freshness_days: 3                  # posted in the last N days
   freshness_hours: null              # or last N hours (takes precedence)
   freshness_ladder_days: [1, 3, 7]   # newest first; widens ONLY when nothing relevant is left unapplied
   include_keywords: []               # if set, job text must contain at least one
-  exclude_keywords: ["intern", "unpaid", "trainee", "walk-in", "fresher"]
-  # IT-services / staffing firms: never apply (whole-word match)
-  company_blacklist: ["Accenture", "Infosys", "Infosys BPM", "TCS", "Tata Consultancy Services", "Virtusa", "Wipro"]
-  # product companies: +10 score
-  company_whitelist: ["AMD", "Adobe", "Albertsons", "Amazon", "American Express", "Apple", "Arista", "Ather", "Atlassian", "Autodesk", "Barclays", "BharatPe", "BlackRock", "Booking.com", "Bosch", "Broadcom", "BrowserStack", "Byju", "CRED", "Cadence", "Cashfree", "Cisco", "Citi", "Commvault", "Databricks", "Delhivery", "Dell", "Dream11", "Dunzo", "Epic", "Ericsson", "Expedia", "Fidelity", "Flipkart", "Freshworks", "Goldman Sachs", "Google", "Groww", "HP", "Honeywell", "InMobi", "Intel", "Intuit", "JPMorgan", "Juspay", "Lenovo", "Lenskart", "LinkedIn", "Lowes", "Mastercard", "McAfee", "Meesho", "Mercedes-Benz", "Meta", "Microsoft", "Mobikwik", "Morgan Stanley", "Myntra", "Navi", "NetApp", "Netflix", "Nokia", "Nutanix", "Nvidia", "Nykaa", "Okta", "Ola", "Optum", "Oracle", "PayPal", "Paytm", "PhonePe", "PhysicsWallah", "Pine Labs", "Postman", "Pure Storage", "Qualcomm", "Rakuten", "Razorpay", "Rubrik", "SAP", "Salesforce", "Samsung", "ServiceNow", "ShareChat", "Siemens", "Slice", "Snowflake", "Splunk", "Sprinklr", "Swiggy", "Synopsys", "Target", "Texas Instruments", "Twilio", "Uber", "Unacademy", "Urban Company", "VMware", "Veritas", "Visa", "Walmart", "Wells Fargo", "Workday", "Yahoo", "Zepto", "Zerodha", "Zeta", "Zoho", "Zomato", "upGrad"]
+  exclude_keywords: []               # words to avoid in job text (per user)
+  company_blacklist: []              # companies to never apply to (per user)
+  company_whitelist: []              # preferred companies: +10 score (per user)
   whitelist_only: false              # true = apply ONLY to whitelisted companies
   min_match_score: 70                # 0-100
   borderline_margin: 15              # LLM is consulted when rule score is within +/- this of the threshold
-  max_applications_per_day: 0        # 0 = UNLIMITED (apply as many as possible)
-  max_applications_per_run: 0        # 0 = UNLIMITED
+  max_applications_per_day: 15       # 0 = unlimited. A conservative default protects new accounts
+  max_applications_per_run: 5         # 0 = unlimited
   max_cycles_per_run: 5              # 'cycle' runs: search -> apply repeated while each round still applies to something
   max_jobs_evaluated_per_run: 100
   results_pages: 1
   use_recommended: true              # also scan "recommended jobs"
   use_early_access: true             # 'Early access roles' -> Share interest
+  early_access_share_all: false      # true = share interest on EVERY early-access card (skips score/experience/salary/freshness filters; company_blacklist still applies)
   use_nvites: true                   # recruiter invitations at /mnjuser/inbox
   apply_on_company_site: true        # follow 'Apply on company site' and fill the employer's form (stops at logins/CAPTCHAs)
   delay_between_applications_seconds: [20, 60]
-  dry_run: true                      # SAFE DEFAULT: log what would be applied, apply nothing
+  # LinkedIn (per-user settings, normally set in the UI; see docs/LINKEDIN.md). Off unless a user switches it on.
+  li_enabled: false
+  li_easy_apply: true
+  li_external_apply: true              # follow "Apply" to the employer's / ATS site and fill the form
+  li_create_accounts: false            # register on employer sites that demand an account (explicit opt-in)
+  li_max_applications_per_day: 15
+  li_max_applications_per_run: 5
 
 # ----------------------------------------------------------------------------
 # LLM. Default = Ollama (free, offline). Switch with llm.provider or LLM_PROVIDER.
@@ -129,11 +131,11 @@ llm:
 qa:
   use_llm: true
   min_confidence: 0.6
-  unanswerable_policy: use_default      # always answers: profile -> rules -> LLM -> built-in defaults (never skips a job over a question)
-  default_answers:                   # used by use_default (missing key -> skip job)
-    text: "Please refer to my resume."
-    textarea: "Please refer to my resume."
-    # number: "0"                    # only if truthful for you
+  unanswerable_policy: skip_job         # profile -> rules -> LLM; if still unanswerable the job is skipped (use_default = fill a generic answer instead)
+  default_answers: {}                # optional overrides for unknown questions. Without them: free text is built from your
+                                     # profile (experience, role, skills, notice), numbers get 0, yes/no gets Yes, else the first option.
+    # text: "NA"
+    # number: "0"
     # yes_no: "No"
   share_contact_with_llm: false      # send email/phone to the LLM? (off: only career data is sent)
   wait_for_manual_seconds: 300       # headed only: how long to wait when pause_and_notify triggers

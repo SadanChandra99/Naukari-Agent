@@ -153,13 +153,13 @@ Each provider gets a timeout and retries with backoff before the next one is tri
 
 ## 6. Run locally
 
-Do these **in order**. Do not skip the dry run.
+Do these **in order**. Every run is live (there is no dry-run mode), so keep the caps small first.
 
 ```bash
 make check                 # 1. config + credentials + profile data valid?
-make dry                   # 2. FULL pass, visible browser, NOTHING is submitted for jobs (dry run)
+make live                  # 2. FULL pass, visible browser: refreshes the profile and really applies
 ```
-During `make dry`: a Chromium window opens (the live preview). Login happens automatically; if Naukri shows a **CAPTCHA/OTP**, solve
+During `make live`: a Chromium window opens. Login happens automatically; if Naukri shows a **CAPTCHA/OTP**, solve
 it in the window. Cookies are then saved to `data/sessions/me/state.json` and reused (you won't be asked again for a while).
 
 Review what it found/decided:
@@ -170,20 +170,18 @@ sqlite3 data/naukri_agent.db "select question, answer, source, action from qa_lo
 tail -n 50 data/logs/agent.log          # JSON lines; console shows the same, readable
 ```
 
-Go live **supervised** (visible browser, caps from config, e.g. 5 per run):
+Individual steps (visible browser, caps from config, e.g. 5 per run):
 
 ```bash
-make live                                  # one full pass that REALLY applies + refreshes the profile
-# or individual steps:
+# one task at a time:
 python -m app --once update --headed --force            # profile refresh only
 python -m app --once search --headed --force            # discover + score + queue (also early-access roles)
-python -m app --once apply  --live --headed --force     # apply from the queue, freshest first
+python -m app --once apply  --headed --force     # apply from the queue, freshest first
 ```
 
 Run continuously (scheduler, honours intervals, jitter, active hours, daily caps):
 
 ```bash
-# set  search.dry_run: false  in config.yaml  (or DRY_RUN=false in .env)  once you trust it
 make run                                   # or: python -m app
 # background on macOS/Linux:
 nohup .venv/bin/python -m app > data/daemon.out 2>&1 &     # stop with: pkill -f "python -m app"
@@ -225,7 +223,7 @@ docker compose cp data/sessions/me/state.json agent:/data/sessions/me/state.json
 docker compose exec -u root agent chown agent /data/sessions/me/state.json
 ```
 
-Dry run in the container first: `docker compose run --rm agent python -m app --once all --dry-run --force`.
+Test in the container first: `docker compose run --rm agent python -m app --once all --force` (this applies for real).
 Stop: `docker compose down` (keeps volumes) · wipe state: `docker compose down -v`.
 
 ## 8. Run in the cloud
@@ -235,7 +233,7 @@ Stop: `docker compose down` (keeps volumes) · wipe state: `docker compose down 
 - `APP_ENV=cloud` forces headless, uses `/data` for storage, and defaults the AI to Groq → Gemini (Ollama is impractical on tiny VMs).
 - Seed the cloud with your **cookie file** (from a local headed login) so it isn't faced with a CAPTCHA: copy `data/sessions/me/state.json`
   to `/data/sessions/me/state.json` on the persistent volume.
-- Start with `NA_SEARCH__DRY_RUN=true`; check logs; only then set it to `false`.
+- Every run is live; start with small caps and check the logs.
 - Datacenter IPs and headless Chromium are more likely to be challenged or blocked by Naukri than a home connection. If you see
   `403 Access Denied`/`circuit breaker open`, the cloud route may not be viable for your account; fall back to running on your own machine.
 - Secrets go in the platform's secret store; non-secret files (config.yaml, profile_data.yaml, resume) can be passed as base64 env vars that the
@@ -256,10 +254,10 @@ docker compose up -d --build
 docker compose cp ~/state.json agent:/data/sessions/me/state.json             # after scp'ing your cookie file
 docker compose exec -u root agent chown -R agent /data
 docker compose exec agent python -m app --llm-test
-docker compose exec agent python -m app --once all --dry-run --force          # dry-run in the cloud env
+docker compose exec agent python -m app --once all --force                    # one real pass in the cloud env
 curl -H "Authorization: Bearer $API_TOKEN" http://127.0.0.1:8080/status
 ```
-Set `NA_SEARCH__DRY_RUN=false` in `.env`, then `docker compose up -d`. The container restarts automatically (`restart: unless-stopped`).
+Then `docker compose up -d`. The container restarts automatically (`restart: unless-stopped`).
 Reach the API remotely through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 user@server`. Don't expose port 8080 publicly.
 Want Ollama on the server? Needs ≥8 GB RAM: `docker compose --profile ollama up -d` + `./scripts/pull_model.sh llama3.2:3b` and `LLM_PROVIDER=ollama`.
 
@@ -271,7 +269,7 @@ Want Ollama on the server? Needs ≥8 GB RAM: `docker compose --profile ollama u
 
 ### 8.3 Railway
 1. New project → *Deploy from GitHub repo* (uses `deploy/railway.json` + Dockerfile).
-2. *Variables*: `APP_ENV=cloud`, credentials, `GROQ_API_KEY`, `API_TOKEN`, `CONFIG_YAML_B64`, `PROFILE_DATA_B64_ME`, `RESUME_B64_ME`, `NA_SEARCH__DRY_RUN=true`.
+2. *Variables*: `APP_ENV=cloud`, credentials, `GROQ_API_KEY`, `API_TOKEN`, `CONFIG_YAML_B64`, `PROFILE_DATA_B64_ME`, `RESUME_B64_ME`.
 3. *Volumes* → add one mounted at `/data`. Upload `state.json` into it with the Railway shell.
 
 ### 8.4 Fly.io
@@ -353,4 +351,4 @@ Optional alerts: set `notify.telegram|slack|email.enabled: true` in `config.yaml
 | `login form not found` / 0 listings | selectors drifted: fix `app/naukri/selectors.py` or `config/selectors.override.yaml`. |
 | CAPTCHA/OTP each run | log in headed once; keep one instance only; lower frequency. |
 | `greenlet` build failure | use Python 3.11/3.12. |
-| Nothing is applied | `dry_run` is still `true` (default!). Use `--live` or set `DRY_RUN=false`; also check daily caps in `config.yaml`. |
+| Nothing is applied | Check the daily caps in `config.yaml`, the match score and keywords, and that the user has the CTC / notice period set (jobs that ask for them are skipped). |

@@ -138,8 +138,7 @@ def main() -> int:
     print(f"""  1. Put your Naukri email/password in .env  (NAUKRI_EMAIL_ME / NAUKRI_PASSWORD_ME)
   2. Put your details in config/profiles/me/profile_data.yaml and your resume in config/resumes/
   3. Check:    {act} -m app --check
-  4. Test run: {act} -m app --once all --dry-run --headed --force
-  5. Real run: {act} -m app --once all --live --force
+  4. Run: {act} -m app --once all --headed --force
   Full guide: README.md ("Beginner guide")""")
     return 0
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 STATES = ["new", "extracted", "awaiting_credentials", "login_failed", "logged_in", "profile_populated",
-          "awaiting_approval", "applying", "challenge", "error"]
+          "ready", "applying", "challenge", "error"]
 
 
 class OnboardingState:

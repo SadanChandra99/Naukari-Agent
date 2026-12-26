@@ -28,7 +28,6 @@ properties:
         env:
           - {name: APP_ENV, value: cloud}
           - {name: LLM_PROVIDER, value: groq}
-          - {name: NA_SEARCH__DRY_RUN, value: "true"}
           - {name: NAUKRI_EMAIL_ME, secretRef: naukri-email-me}
           - {name: NAUKRI_PASSWORD_ME, secretRef: naukri-password-me}
           - {name: GROQ_API_KEY, secretRef: groq-api-key}

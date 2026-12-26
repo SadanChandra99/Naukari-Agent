@@ -14,6 +14,14 @@ class BlockedError(AgentError):
     """Naukri appears to have blocked / rate-limited us. Trips the circuit breaker."""
 
 
+class RateLimited(BlockedError):
+    """HTTP 429: a temporary 'slow down', not an account restriction. Pauses only for `cooldown_hours` (short), then the run resumes."""
+
+    def __init__(self, msg: str, cooldown_hours: float = 0.5) -> None:
+        super().__init__(msg)
+        self.cooldown_hours = cooldown_hours
+
+
 class ChallengeRequired(AgentError):
     """CAPTCHA / OTP needs a human."""
 

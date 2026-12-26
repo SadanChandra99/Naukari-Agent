@@ -2,7 +2,7 @@ PY ?= $(shell command -v python3.12 || command -v python3.11 || command -v pytho
 VENV := .venv
 BIN := $(VENV)/bin
 
-.PHONY: install setup check dry run once search apply update live test docker-build docker-up docker-down pull-model clean
+.PHONY: install setup check run once search apply update live test docker-build docker-up docker-down pull-model clean
 
 install: ## create venv, install deps + Chromium
 	$(PY) -m venv $(VENV)
@@ -17,20 +17,17 @@ setup: ## create config.yaml / .env from the examples (never overwrites)
 check: ## validate config + profile data
 	$(BIN)/python -m app --check
 
-dry: ## one full pass in DRY-RUN mode, headed browser
-	$(BIN)/python -m app --once all --dry-run --headed --force
-
 run: ## daemon (scheduler [+ API if enabled])
 	$(BIN)/python -m app
 
 once: ## one pass: make once KIND=search PROFILE=me
 	$(BIN)/python -m app --once $(or $(KIND),all) $(if $(PROFILE),--profile $(PROFILE),)
 
-update search apply: ## make update | search | apply  (single task, current dry_run setting)
+update search apply: ## make update | search | apply  (single task)
 	$(BIN)/python -m app --once $@ --force
 
-live: ## one pass that REALLY applies (be sure first!)
-	$(BIN)/python -m app --once all --live --force
+live: ## one full pass (update profile, search, apply), headed browser
+	$(BIN)/python -m app --once all --headed --force
 
 test:
 	$(BIN)/python -m pytest

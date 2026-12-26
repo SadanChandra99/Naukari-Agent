@@ -3,7 +3,7 @@ import { ChipInput, Toggle } from './ui'
 import { isImmediate } from '../lib/validate'
 import type { FieldSchema, Values } from '../lib/types'
 
-const HIDDEN = new Set(['approved', 'enabled'])
+const HIDDEN = new Set(['enabled'])
 const ORDERED = new Set(['preferred_locations', 'locations'])
 const showDefault = (d: unknown): string => (Array.isArray(d) ? d.join(', ') || 'none' : d === null || d === undefined ? 'none' : String(d))
 
@@ -14,20 +14,25 @@ function Field({ f, value, error, onChange, onReset }: { f: FieldSchema; value: 
     if (f.type === 'boolean') return <Toggle checked={Boolean(value ?? f.default)} onChange={onChange} label={f.label} />
     if (f.type === 'list') return <ChipInput label={f.label} value={(value as string[] | undefined) ?? []} onChange={onChange} ordered={ORDERED.has(f.key)} />
     if (f.key === 'notice_period_days') {
-      const n = Number(value ?? f.default ?? 0)
+      const unset = value === undefined || value === null
+      const n = unset ? 0 : Number(value)
       return (
         <div className="space-y-2">
           <div className="flex items-center gap-3">
-            <input id={id} className="input w-28" type="number" min={f.ge} max={f.le} value={n} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} aria-describedby={`${id}-h`} />
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={isImmediate(n)} onChange={(e) => onChange(e.target.checked ? 0 : 30)} /> Immediate joiner</label>
+            <input id={id} className="input w-28" type="number" min={f.ge} max={f.le} value={unset ? '' : n} placeholder="Not set" onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} aria-describedby={`${id}-h`} />
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!unset && isImmediate(n)} onChange={(e) => onChange(e.target.checked ? 0 : 30)} /> Immediate joiner</label>
           </div>
-          <input type="range" aria-label="Notice period slider" min={f.ge ?? 0} max={f.le ?? 180} step={5} value={n} onChange={(e) => onChange(Number(e.target.value))} className="w-full" />
+          {!unset && <input type="range" aria-label="Notice period slider" min={f.ge ?? 0} max={f.le ?? 180} step={5} value={n} onChange={(e) => onChange(Number(e.target.value))} className="w-full" />}
         </div>
       )
     }
+    if (f.key === 'notes') {
+      return <textarea id={id} className="input min-h-24" maxLength={f.max_length} aria-describedby={`${id}-h`} value={(value as string | undefined) ?? ''}
+        placeholder="e.g. Remote only. Startups preferred. No night shifts." onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)} />
+    }
     return (
       <input id={id} className="input" aria-describedby={`${id}-h`} aria-invalid={!!error} type={f.type === 'text' ? 'text' : 'number'} step={f.type === 'integer' ? 1 : 0.5}
-        min={f.ge} max={f.le} value={(value as string | number | undefined) ?? ''} placeholder={`Default: ${showDefault(f.default)}`}
+        min={f.ge} max={f.le} value={(value as string | number | undefined) ?? ''} placeholder={f.default === null || f.default === undefined || f.default === '' ? 'Not set' : `Default: ${showDefault(f.default)}`}
         onChange={(e) => onChange(e.target.value === '' ? null : f.type === 'text' ? e.target.value : Number(e.target.value))} />
     )
   })()
@@ -36,7 +41,7 @@ function Field({ f, value, error, onChange, onReset }: { f: FieldSchema; value: 
       {f.type === 'list' || f.type === 'boolean' ? <span className="label">{f.label}</span> : <label className="label" htmlFor={id}>{f.label}</label>}
       {body}
       <p id={`${id}-h`} className="help">
-        {f.help} {isDefault ? <span>Using default ({showDefault(f.default)}).</span> : <button type="button" className="underline" onClick={onReset}>Reset to default ({showDefault(f.default)})</button>}
+        {f.help} {isDefault ? <span>{f.default === null || f.default === undefined || f.default === '' ? 'Not set.' : `Using default (${showDefault(f.default)}).`}</span> : <button type="button" className="underline" onClick={onReset}>Clear</button>}
       </p>
       {error && <p className="error" role="alert">{error}</p>}
     </div>

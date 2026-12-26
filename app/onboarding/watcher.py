@@ -5,7 +5,7 @@
     python -m app.onboarding --once --no-naukri # only extract + write the user folder (no browser)
 
 Per file:  stable? -> not seen before (sha256)? -> name -> user folder -> CV extraction -> profile_data.yaml
-           -> credentials? -> Naukri login/registration + fill empty sections -> awaiting_approval (dry-run)
+           -> credentials? -> Naukri login/registration + fill empty sections -> ready (the agent applies for real)
 Originals are moved (never deleted) to the processed folder. One user's failure never affects another.
 """
 from __future__ import annotations
@@ -152,15 +152,18 @@ class Onboarder:
             (folder / ".env").write_text("NAUKRI_EMAIL=\nNAUKRI_PASSWORD=\n", encoding="utf-8")
             (folder / ".env").chmod(0o600)
         ov = folder / "overrides.yaml"
-        if not ov.exists():  # new users: search Hyderabad first; dry-run until approved (unless auto_approve)
+        if not ov.exists():  # new users: search their own titles in their own city
             tot = cv.get("total_experience_years") or 0
-            kws = list(dict.fromkeys([r["title"] for r in cv["experience"] if r.get("title")][:3]
-                                     + [f"{cv['skills'][0]['name']} Developer"] * bool(cv["skills"])))
-            search = {"locations": self.cfg.search_locations, "experience_min": max(0, int(tot) - 1), "experience_max": int(tot) + 3}
+            kws = list(cv.get("target_roles") or dict.fromkeys(r["title"] for r in cv["experience"] if r.get("title")))[:5]
+            locs = list(dict.fromkeys([*([cv["location"]] if cv.get("location") else []), *self.cfg.search_locations]))
+            search: dict[str, Any] = {"experience_min": max(0, int(tot) - 1), "experience_max": int(tot) + 3}
+            if locs:
+                search["locations"] = locs
+            if tot >= 2:  # experienced users do not want internships / trainee posts; freshers do
+                search["exclude_keywords"] = ["intern", "unpaid", "trainee"]
             if kws:
                 search["keywords"] = kws
-            ov.write_text(("# approved: false = dry-run only (nothing is submitted). Flip to true to start applying.\n" if not self.cfg.auto_approve else "")
-                          + yaml.safe_dump({"approved": bool(self.cfg.auto_approve), "search": search}, sort_keys=False), encoding="utf-8")
+            ov.write_text(yaml.safe_dump({"search": search}, sort_keys=False), encoding="utf-8")
 
     async def _naukri(self, user: str, cv: dict[str, Any], state: OnboardingState, report: dict[str, Any]) -> None:
         from app.naukri.onboard import NaukriOnboarder
@@ -192,24 +195,23 @@ class Onboarder:
         if self.cfg.populate_profile:
             state.set("profile_populated")
         report["profile"] = res
-        state.set("awaiting_approval", sections=res)
-        report["state"] = "awaiting_approval"
-        report["applications"] = {"dry_run": not self.cfg.auto_approve}
+        state.set("ready", sections=res)
+        report["state"] = "ready"
         if self.cfg.spawn_agents:
             self.spawn(user)
 
     def spawn(self, user: str) -> None:
         if user in self.children and self.children[user].poll() is None:
             return
-        self.children[user] = subprocess.Popen([sys.executable, "-m", "app", "--live", "--profile", user], cwd=ROOT)
-        log.info("agent started for %s (pid %s); applications stay dry-run until approved", user, self.children[user].pid)
+        self.children[user] = subprocess.Popen([sys.executable, "-m", "app", "--profile", user], cwd=ROOT)
+        log.info("agent started for %s (pid %s)", user, self.children[user].pid)
 
     @staticmethod
     def _summary(r: dict[str, Any]) -> str:
         ex = r.get("extraction", {})
         return (f"state={r['state']}  needs_user_input={ex.get('needs_user_input')}  low_confidence={ex.get('low_confidence')}\n"
                 f"profile={r.get('profile')}\nerrors={r['errors']}\n"
-                "CTC/notice/relocation use defaults unless set: python scripts/set_answers.py <user>. Set approved: true in overrides.yaml to start applying.")
+                "CTC / notice period are never guessed: set them in the UI or with python scripts/set_answers.py <user>; jobs that ask for them are skipped until then.")
 
     def _archive(self, path: Path, sub: str) -> None:
         dest = self.done_dir / sub if sub else self.done_dir

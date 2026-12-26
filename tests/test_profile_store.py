@@ -32,12 +32,12 @@ def test_create_update_read_roundtrip_keeps_comments(store: ProfileStore) -> Non
     pd.write_text(pd.read_text() + "# my hand written note\nnotice_period_days: 90   # TODO(user)\n")
     r = store.update("Jane_Doe", ProfileParams(current_ctc_lpa=12, notice_period_days=30, willing_to_relocate=False,
                                                preferred_locations=["Pune", "Hyderabad"], keywords="Java Developer, Backend",
-                                               min_match_score=80, approved=True))
+                                               min_match_score=80))
     assert "# my hand written note" in pd.read_text() and "TODO(user)" not in pd.read_text()
     v = r["values"]
-    assert (v["current_ctc_lpa"], v["expected_ctc_lpa"], v["notice_period_days"], v["willing_to_relocate"]) == (12, 12, 30, False)
+    assert (v["current_ctc_lpa"], v["expected_ctc_lpa"], v["notice_period_days"], v["willing_to_relocate"]) == (12, None, 30, False)
     assert v["preferred_locations"] == ["Pune", "Hyderabad"] and v["keywords"] == ["Java Developer", "Backend"]
-    assert v["min_match_score"] == 80 and v["approved"] is True
+    assert v["min_match_score"] == 80
     assert yaml.safe_load((d / "overrides.yaml").read_text())["search"]["keywords"] == ["Java Developer", "Backend"]
 
 
@@ -46,7 +46,7 @@ def test_reset_to_default_removes_the_key(store: ProfileStore) -> None:
     store.update("u", ProfileParams(current_ctc_lpa=20))
     assert store.read("u")["values"]["current_ctc_lpa"] == 20
     r = store.update("u", ProfileParams(current_ctc_lpa=None))
-    assert r["values"]["current_ctc_lpa"] == 15 and "current_ctc_lpa" in r["defaulted"]
+    assert r["values"]["current_ctc_lpa"] is None and "current_ctc_lpa" in r["defaulted"]
 
 
 def test_validation_rejects_bad_input() -> None:
@@ -58,14 +58,27 @@ def test_validation_rejects_bad_input() -> None:
 
 def test_credentials_are_write_only_and_private(store: ProfileStore) -> None:
     d = store.create("u")
-    assert store.credentials_status("u") == {"email_set": False, "password_set": False}
+    assert store.credentials_status("u") == {"email_set": False, "password_set": False, "linkedin_email_set": False, "linkedin_password_set": False}
     store.set_credentials("u", "a@b.com", 'p"ss#word')
-    assert store.credentials_status("u") == {"email_set": True, "password_set": True}
+    assert store.credentials_status("u") == {"email_set": True, "password_set": True, "linkedin_email_set": False, "linkedin_password_set": False}
     assert oct((d / ".env").stat().st_mode)[-3:] == "600"
     from dotenv import dotenv_values
     assert dotenv_values(d / ".env")["NAUKRI_PASSWORD"] == 'p"ss#word'
     with pytest.raises(ConfigError):
         store.set_credentials("u", "a@b.com", "x\ny")
+
+
+def test_linkedin_and_naukri_logins_coexist_in_the_private_env(store: ProfileStore) -> None:
+    d = store.create("u")
+    store.set_credentials("u", "n@x.com", "naukri-pw")
+    store.set_credentials("u", "l@x.com", 'li"pw#1', platform="linkedin")
+    store.set_credentials("u", "n2@x.com", "naukri-pw2")  # updating one platform must not erase the other
+    from dotenv import dotenv_values
+    v = dotenv_values(d / ".env")
+    assert (v["NAUKRI_EMAIL"], v["NAUKRI_PASSWORD"], v["LINKEDIN_EMAIL"], v["LINKEDIN_PASSWORD"]) == ("n2@x.com", "naukri-pw2", "l@x.com", 'li"pw#1')
+    assert oct((d / ".env").stat().st_mode)[-3:] == "600"
+    with pytest.raises(ConfigError):
+        store.set_credentials("u", "a@b.com", "x", platform="facebook")
 
 
 def test_delete_moves_instead_of_destroying(store: ProfileStore) -> None:
@@ -77,9 +90,22 @@ def test_delete_moves_instead_of_destroying(store: ProfileStore) -> None:
 def test_schema_describes_every_field() -> None:
     sch = {f["key"]: f for f in params_schema()}
     assert set(sch) == set(ProfileParams.model_fields)
-    assert sch["notice_period_days"]["default"] == 0 and sch["notice_period_days"]["le"] == 180
-    assert sch["preferred_locations"]["type"] == "list" and sch["approved"]["type"] == "boolean"
+    assert sch["notice_period_days"]["default"] is None and sch["notice_period_days"]["le"] == 180
+    assert sch["preferred_locations"]["type"] == "list" and "approved" not in sch
 
 
 def test_set_field_appends_missing_key() -> None:
     assert set_field("a: 1\n", "b", [1, "x y"]).endswith("b: [1, x y]\n")
+
+
+def test_company_site_fields_roundtrip_and_validate(store: ProfileStore) -> None:
+    store.create("u")
+    r = store.update("u", ProfileParams(city="Pune", pincode="411001", gender="Female", date_of_birth="1996-05-04", external_create_accounts=False))
+    v = r["values"]
+    assert (v["city"], v["pincode"], v["gender"], v["date_of_birth"], v["external_create_accounts"]) == ("Pune", "411001", "Female", "1996-05-04", False)
+    from app.config import ProfileData
+    d = ProfileData(**{"total_experience_years": 0, **yaml.safe_load((store.folder("u") / "profile_data.yaml").read_text())})
+    assert d.resolved_state() == "Maharashtra" and d.date_of_birth == "1996-05-04"
+    for bad in ({"pincode": "12"}, {"date_of_birth": "04/05/1996"}, {"date_of_birth": "2999-01-01"}):
+        with pytest.raises(ValidationError):
+            ProfileParams(**bad)

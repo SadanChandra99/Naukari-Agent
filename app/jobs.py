@@ -27,6 +27,10 @@ class JobPosting:
     external_apply: bool = False
     already_applied: bool = False
     source: str = "search"  # search | recommended
+    platform: str = "naukri"  # naukri | linkedin
+    apply_type: str = ""  # linkedin: "easy_apply" | "external" | "" (unknown)
+    external_url: str = ""  # linkedin: the employer / ATS URL once resolved
+    work_mode: str = ""  # remote | hybrid | on-site | ""
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

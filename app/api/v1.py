@@ -31,6 +31,7 @@ from app.db.repository import Repository
 from app.errors import ConfigError
 from app.onboarding.cv_extract import extract_cv
 from app.onboarding.watcher import Onboarder
+from app.optimizer.plan import apply_plan, load_plan
 from app.profile_store import ProfileParams, ProfileStore, params_schema, safe_name, set_field
 from app.runtime.events import EventBus
 from app.runtime.manager import RunManager, RunRejected
@@ -51,20 +52,40 @@ class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(min_length=3, max_length=200, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     password: str = Field(min_length=1, max_length=200)
+    platform: Literal["naukri", "linkedin"] = "naukri"
 
 
 class StartRuns(BaseModel):
     model_config = ConfigDict(extra="forbid")
     profiles: list[str] | Literal["all"]
-    kind: Literal["update", "search", "apply", "cycle", "all"] = "all"
-    dry_run: bool = True
-    confirm_live: bool = False
+    kind: Literal["update", "search", "apply", "cycle", "all", "visibility", "linkedin", "both"] = "all"
+
+
+class ApplyVisibility(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    headline: str | None = Field(None, max_length=250)
+    summary: str | None = Field(None, max_length=1000)
+    skills: list[str] | None = Field(None, max_length=30)
+    keywords: list[str] | None = Field(None, max_length=15)
+
+
+class AnswerQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answer: str = Field(min_length=1, max_length=1000)
+    remember: Literal["job", "always"] = "job"
 
 
 class CustomAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     match: str = Field(min_length=2, max_length=200)
     answer: str = Field(min_length=1, max_length=500)
+
+
+class AutoBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profiles: list[str] | Literal["all"]
+    interval_minutes: int = Field(ge=1, le=24 * 60)  # real bounds (min 5) are enforced by the manager with a clear message
+    kind: Literal["cycle", "all", "linkedin", "both"] = "cycle"
 
 
 class ScheduleBody(BaseModel):
@@ -92,6 +113,12 @@ def selfcheck(settings: Settings) -> list[dict[str, Any]]:
             env = getattr(settings.llm, p).api_key_env
             checks.append({"name": f"{p} API key", "ok": bool(os.environ.get(env)), "fix": f"set {env} in .env"})
     return checks
+
+
+class TeachBody(BaseModel):  # module level: FastAPI cannot resolve a model defined inside a function (it would be read as a query parameter)
+    model_config = ConfigDict(extra="forbid")
+    job_id: str | None = None
+    url: str | None = None
 
 
 def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, bus: EventBus, manager: RunManager,
@@ -137,9 +164,11 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     def card(name: str) -> dict[str, Any]:
         r = store.read(name)
         return {"name": name, "display_name": r["display_name"], "status": manager.status_of(name),
+                "status_naukri": manager.status_of(name, "naukri"), "status_linkedin": manager.status_of(name, "linkedin"),
+                "by_platform": {p: repo.platform_stats(name, p) for p in ("naukri", "linkedin")},
+                "gmail_connected": (store.folder(name) / "gmail_state.json").exists(),
                 "paused": name in scheduler.paused_profiles, "values": r["values"], "defaulted": r["defaulted"],
-                "credentials": store.credentials_status(name), "stats": repo.profile_stats(name),
-                "dry_run_only": not settings.apply_allowed(settings.get_profile(name)) if any(p.name == name for p in settings.profiles) else True}
+                "credentials": store.credentials_status(name), "stats": repo.profile_stats(name)}
 
     # ---- public ---------------------------------------------------------------- #
     @api.get("/health")
@@ -158,6 +187,13 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     @prot.get("/schema/params")
     async def schema() -> list[dict]:
         return params_schema()
+
+    def _data(name: str):
+        manager.refresh_settings()
+        try:
+            return settings.load_profile_data(settings.get_profile(safe_name(name)))
+        except ConfigError as e:
+            raise HTTPException(404, str(e)) from e
 
     # ---- profiles ----------------------------------------------------------------- #
     @prot.get("/profiles")
@@ -196,7 +232,7 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         return {"name": d["name"], "email": d["email"], "phone": d["phone"], "location": d["location"],
                 "total_experience_years": d["total_experience_years"], "current_role": d["current_role"],
                 "current_company": d["current_company"], "skills": [s["name"] for s in d["skills"][:20]],
-                "keywords": list(dict.fromkeys(r["title"] for r in d["experience"] if r.get("title")))[:3],
+                "keywords": list(d.get("target_roles") or [])[:5],
                 "low_confidence": ex.low_confidence}
 
     @prot.post("/profiles/from-cv", status_code=201)
@@ -227,7 +263,7 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     @prot.delete("/profiles/{name}")
     async def delete_profile(name: str) -> dict:
         n = need(name)
-        if manager.active_for(n):
+        if manager.active_for(n):  # any site
             raise HTTPException(409, "stop the running job first")
         moved = store.delete(n)
         manager.refresh_settings()
@@ -235,7 +271,7 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
 
     @prot.put("/profiles/{name}/credentials", status_code=204)
     async def set_credentials(name: str, body: Credentials) -> Response:
-        store.set_credentials(need(name), body.email, body.password)
+        store.set_credentials(need(name), body.email, body.password, body.platform)
         from app.logging_setup import register_secret
         register_secret(body.password)
         manager.refresh_settings()
@@ -252,9 +288,28 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         return {"paused": False}
 
     @prot.post("/profiles/{name}/reset-breaker")
-    async def reset_breaker(name: str) -> dict:
-        scheduler.agent.breaker_for(need(name)).reset()
+    async def reset_breaker(name: str, platform: Literal["naukri", "linkedin"] | None = None) -> dict:
+        """Clear the block timer of one site (or both when no platform is given)."""
+        n = need(name)
+        for p in ([platform] if platform else ["naukri", "linkedin"]):
+            scheduler.agent.breaker_for(n + (":linkedin" if p == "linkedin" else "")).reset()
         return {"ok": True}
+
+    @prot.get("/profiles/{name}/visibility")
+    async def get_visibility(name: str) -> dict:
+        """The latest visibility plan (run kind 'visibility' creates it) or {"plan": null}."""
+        return {"plan": load_plan(store.folder(name)), "can_edit_skills": [s.name for s in _data(name).skills]}
+
+    @prot.post("/profiles/{name}/visibility/apply")
+    async def apply_visibility(name: str, body: ApplyVisibility) -> dict:
+        """Save the chosen headline / summary / key skills / titles; the next profile update writes them to Naukri."""
+        try:
+            res = apply_plan(store.folder(name), _data(name), headline=body.headline, summary=body.summary,
+                             skills=body.skills, keywords=body.keywords)
+        except ConfigError as e:
+            raise HTTPException(422, str(e)) from e
+        manager.refresh_settings()
+        return res
 
     @prot.get("/profiles/{name}/stats")
     async def stats(name: str) -> dict:
@@ -279,11 +334,123 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         manager.refresh_settings()
         return {"custom_answers": len(items)}
 
+    # ---- Teach mode: the user shows how to fill a company application, the agent remembers it ------------ #
+    teaching: dict[str, asyncio.Task] = {}
+
+    @prot.post("/profiles/{name}/teach", status_code=202)
+    async def teach(name: str, body: TeachBody) -> dict:
+        """Open a visible browser on a company application page; record what the user answers and which buttons they press; save the
+        answers as the user's own custom answers and the buttons as a per-site playbook. Nothing is submitted by the recorder."""
+        n = need(name)
+        if settings.browser.headless:
+            raise HTTPException(409, "Teach mode needs a visible browser: set browser.headless to false (APP_ENV=local) and restart.")
+        if n in teaching and not teaching[n].done():
+            raise HTTPException(409, "a teach session is already open for this user")
+        url = (body.url or "").strip()
+        if not url and body.job_id:
+            row = next(iter(repo._all("SELECT url, reason FROM jobs WHERE profile=? AND job_id=?", (n, body.job_id))), None)
+            if row is None:
+                raise HTTPException(404, "no such job")
+            found = re.search(r"https?://\S+", (row["reason"] or "").split("|", 1)[-1])
+            url = found.group(0) if found else row["url"]
+        if not re.match(r"https?://", url):
+            raise HTTPException(422, "give a job_id or an http(s) url")
+        from app.teach.recorder import GLOBAL_OK, lessons_from, match_regex, record, save_playbook
+
+        async def session() -> None:
+            say = lambda msg: bus.publish(n, "teach", msg, {})  # noqa: E731
+            try:
+                prof = settings.get_profile(n)
+                state = settings.linkedin_session_path(prof)
+                events, host = await record(url, str(state), say)
+                les = lessons_from(events)
+                path = store.folder(n) / "profile_data.yaml"
+                text = path.read_text(encoding="utf-8")
+                items = (yaml.safe_load(text) or {}).get("custom_answers") or []
+                for label, answer in les["answers"].items():
+                    if GLOBAL_OK.search(label):  # facts about the person: every site
+                        rx = match_regex(label)
+                        items = [i for i in items if i.get("match") != rx] + [{"match": rx, "answer": answer}]
+                path.write_text(set_field(text, "custom_answers", items), encoding="utf-8")
+                save_playbook(store.folder(n), host, les["entry_clicks"], les["answers"])  # all answers, for this site
+                manager.refresh_settings()
+                say(f"Learned {len(les['answers'])} answers (for {host}) and {len(les['entry_clicks'])} button steps for {host or 'this site'}"
+                    + (f" ({les['skipped_private']} private fields were not recorded)" if les["skipped_private"] else ""))
+            except Exception as e:  # noqa: BLE001
+                say(f"Teach mode failed: {type(e).__name__}: {str(e)[:160]}")
+        teaching[n] = asyncio.create_task(session(), name=f"teach-{n}")
+        return {"started": True, "url": url}
+
+    @prot.post("/profiles/{name}/connect-gmail", status_code=202)
+    async def connect_gmail_endpoint(name: str) -> dict:
+        """Open a visible window so the user signs in to Gmail once; the session is saved for reading company verification emails."""
+        n = need(name)
+        if settings.browser.headless:
+            raise HTTPException(409, "needs a visible browser: set browser.headless to false (APP_ENV=local) and restart.")
+        if n in teaching and not teaching[n].done():
+            raise HTTPException(409, "a browser window for this user is already open")
+        from app.teach.mailbox import connect_gmail
+
+        async def go() -> None:
+            say = lambda msg: bus.publish(n, "teach", msg, {})  # noqa: E731
+            try:
+                ok = await connect_gmail(store.folder(n), say)
+                say("Gmail connected: verification emails will be opened automatically." if ok else "Gmail was not connected (the window was closed or timed out).")
+            except Exception as e:  # noqa: BLE001
+                say(f"Gmail connect failed: {type(e).__name__}: {str(e)[:160]}")
+        teaching[n] = asyncio.create_task(go(), name=f"gmail-{n}")
+        return {"started": True}
+
+    @prot.get("/profiles/{name}/gmail")
+    async def gmail_status(name: str) -> dict:
+        from app.teach.mailbox import is_connected
+        return {"connected": is_connected(store.folder(need(name)))}
+
+    # ---- "Needs your input": questions the agent would not guess ---------------------------------- #
+    @prot.get("/questions")
+    async def list_questions(profile: str | None = None, status: Literal["open", "answered", "skipped"] | None = "open") -> dict:
+        rows = repo.list_pending(safe_name(profile) if profile else None, status)
+        return {"open": repo.count_pending(), "questions": rows}
+
+    @prot.post("/questions/{qid}/answer")
+    async def answer_question(qid: int, body: AnswerQuestion) -> dict:
+        """Answer once. remember='job' keeps it for this job only; remember='always' also saves a permanent custom answer for exactly this
+        question. The job goes back to the queue and is applied on the next run."""
+        q = repo.get_pending(qid)
+        if q is None or q["status"] != "open":
+            raise HTTPException(404, "no open question with that id")
+        if q["options"] and body.answer not in q["options"]:
+            raise HTTPException(422, f"choose one of: {', '.join(q['options'])}")
+        if body.remember == "always":
+            n = need(q["profile"])
+            path = store.folder(n) / "profile_data.yaml"
+            text = path.read_text(encoding="utf-8")
+            items = (yaml.safe_load(text) or {}).get("custom_answers") or []
+            items.append({"match": "^\\s*" + re.escape(q["question"].strip()) + "\\s*$", "answer": body.answer})
+            path.write_text(set_field(text, "custom_answers", items), encoding="utf-8")
+            manager.refresh_settings()
+        repo.resolve_pending(qid, "answered", body.answer, body.remember)
+        if repo.open_pending_for_job(q["profile"], q["job_id"]) == 0:  # every question of this job is answered: try it again
+            repo.set_job_status(q["profile"], q["job_id"], "queued", "re-queued after you answered")
+        return {"requeued": repo.open_pending_for_job(q["profile"], q["job_id"]) == 0}
+
+    @prot.post("/questions/{qid}/skip")
+    async def skip_question(qid: int) -> dict:
+        q = repo.get_pending(qid)
+        if q is None or q["status"] != "open":
+            raise HTTPException(404, "no open question with that id")
+        repo.resolve_pending(qid, "skipped")
+        repo.set_job_status(q["profile"], q["job_id"], "skipped", "you chose to skip this job")
+        for other in repo.list_pending(q["profile"], "open"):  # the job is dropped: its other questions are moot
+            if other["job_id"] == q["job_id"]:
+                repo.resolve_pending(other["id"], "skipped")
+        return {"skipped": True}
+
     # ---- runs ------------------------------------------------------------------------ #
     @prot.post("/runs", status_code=202)
     async def start_runs(body: StartRuns) -> list[dict]:
         try:
-            return [r.public() for r in manager.start(body.profiles, body.kind, body.dry_run, body.confirm_live)]
+            return [r.public() for r in manager.start(body.profiles, body.kind)]
         except RunRejected as e:
             raise HTTPException(e.status, str(e)) from e
 
@@ -309,8 +476,26 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
             raise HTTPException(e.status, str(e)) from e
 
     @prot.post("/profiles/{name}/stop")
-    async def stop_profile(name: str) -> dict:
-        return {"stopped": await manager.stop_profile(need(name))}
+    async def stop_profile(name: str, platform: Literal["naukri", "linkedin"] | None = None) -> dict:
+        """Stop this user's run on one site, or on every site when no platform is given."""
+        return {"stopped": await manager.stop_profile(need(name), platform)}
+
+    # ---- repeat schedule (UI "run again every N minutes") ------------------------------------- #
+    @prot.get("/auto")
+    async def get_auto() -> dict:
+        return manager.auto_status()
+
+    @prot.post("/auto/start")
+    async def auto_start(body: AutoBody) -> dict:
+        try:
+            return manager.start_auto(body.profiles, body.interval_minutes, body.kind)
+        except RunRejected as e:
+            raise HTTPException(e.status, str(e)) from e
+
+    @prot.post("/auto/stop")
+    async def auto_stop() -> dict:
+        manager.stop_auto()
+        return manager.auto_status()
 
     # ---- scheduled (keep running) mode ---------------------------------------------------- #
     @prot.get("/schedule")
@@ -333,14 +518,15 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
 
     # ---- data -------------------------------------------------------------------------------- #
     @prot.get("/jobs")
-    async def jobs(profile: str | None = None, status: str | None = None, limit: int = Query(200, ge=1, le=2000)) -> list[dict]:
-        return repo.list_jobs(profile, status, limit)
+    async def jobs(profile: str | None = None, status: str | None = None, platform: Literal["naukri", "linkedin"] | None = None,
+                   limit: int = Query(200, ge=1, le=2000)) -> list[dict]:
+        return repo.list_jobs(profile, status, limit, platform)
 
     @prot.get("/jobs.csv")
-    async def jobs_csv(profile: str | None = None, status: str | None = None) -> Response:
-        rows = repo.list_jobs(profile, status, 5000)
+    async def jobs_csv(profile: str | None = None, status: str | None = None, platform: Literal["naukri", "linkedin"] | None = None) -> Response:
+        rows = repo.list_jobs(profile, status, 5000, platform)
         buf = io.StringIO()
-        w = csv.DictWriter(buf, fieldnames=["profile", "title", "company", "location", "score", "status", "reason", "updated_at", "url"],
+        w = csv.DictWriter(buf, fieldnames=["profile", "platform", "title", "company", "location", "score", "status", "reason", "updated_at", "url"],
                            extrasaction="ignore")
         w.writeheader()
         for r in rows:  # neutralise spreadsheet formula injection from scraped text
@@ -372,7 +558,11 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
             finally:
                 if nxt:
                     nxt.cancel()
-                await stream.aclose()
+                    await asyncio.gather(nxt, return_exceptions=True)  # let the cancelled read finish, or aclose() finds the generator still running
+                try:
+                    await stream.aclose()
+                except RuntimeError:  # already closing: nothing left to clean up
+                    pass
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     api.include_router(prot)

@@ -1,4 +1,4 @@
-import type { AgentEvent, Check, CvPreview, FieldSchema, Job, ProfileCard, QA, Run, RunKind, Values } from './types'
+import type { AgentEvent, AutoKind, Platform, QuestionsResponse, VisibilityResponse, AutoStatus, Check, CvPreview, FieldSchema, Job, ProfileCard, QA, Run, RunKind, Values } from './types'
 
 const TOKEN_KEY = 'naukri_agent_token'
 export const getToken = (): string => localStorage.getItem(TOKEN_KEY) || (import.meta.env.VITE_API_TOKEN as string | undefined) || ''
@@ -54,19 +54,32 @@ export const api = {
   previewCv: (file: File) => request<CvPreview>('/cv/preview', form(file)),
   updateProfile: (n: string, values: Values) => request<ProfileCard>(`/profiles/${n}`, json('PUT', values)),
   deleteProfile: (n: string) => request<{ deleted: string }>(`/profiles/${n}`, json('DELETE')),
-  setCredentials: (n: string, email: string, password: string) => request<void>(`/profiles/${n}/credentials`, json('PUT', { email, password })),
+  setCredentials: (n: string, email: string, password: string, platform: Platform = 'naukri') =>
+    request<void>(`/profiles/${n}/credentials`, json('PUT', { email, password, platform })),
   pause: (n: string) => request(`/profiles/${n}/pause`, json('POST')),
   resume: (n: string) => request(`/profiles/${n}/resume`, json('POST')),
-  resetBreaker: (n: string) => request(`/profiles/${n}/reset-breaker`, json('POST')),
-  startRuns: (profiles: string[] | 'all', kind: RunKind, dry_run: boolean, confirm_live = false) =>
-    request<Run[]>('/runs', json('POST', { profiles, kind, dry_run, confirm_live })),
+  resetBreaker: (n: string, platform?: Platform) => request(`/profiles/${n}/reset-breaker${platform ? `?platform=${platform}` : ''}`, json('POST')),
+  startRuns: (profiles: string[] | 'all', kind: RunKind) =>
+    request<Run[]>('/runs', json('POST', { profiles, kind })),
+  visibility: (n: string) => request<VisibilityResponse>(`/profiles/${n}/visibility`),
+  applyVisibility: (n: string, body: { headline?: string; summary?: string; skills?: string[]; keywords?: string[] }) =>
+    request<{ applied: string[] }>(`/profiles/${n}/visibility/apply`, json('POST', body)),
+  auto: () => request<AutoStatus>('/auto'),
+  startAuto: (profiles: string[], interval_minutes: number, kind: AutoKind) =>
+    request<AutoStatus>('/auto/start', json('POST', { profiles, interval_minutes, kind })),
+  stopAuto: () => request<AutoStatus>('/auto/stop', json('POST')),
   runs: (profile?: string) => request<Run[]>(`/runs${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`),
   stopRun: (id: string) => request<Run>(`/runs/${id}/stop`, json('POST')),
-  stopProfile: (n: string) => request<{ stopped: boolean }>(`/profiles/${n}/stop`, json('POST')),
-  jobs: (profile?: string, status?: string) => {
-    const q = new URLSearchParams(); if (profile) q.set('profile', profile); if (status) q.set('status', status)
+  stopProfile: (n: string, platform?: Platform) => request<{ stopped: boolean }>(`/profiles/${n}/stop${platform ? `?platform=${platform}` : ''}`, json('POST')),
+  questions: (profile?: string) => request<QuestionsResponse>(`/questions${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`),
+  answerQuestion: (id: number, answer: string, remember: 'job' | 'always') => request<{ requeued: boolean }>(`/questions/${id}/answer`, json('POST', { answer, remember })),
+  skipQuestion: (id: number) => request<{ skipped: boolean }>(`/questions/${id}/skip`, json('POST')),
+  jobs: (profile?: string, status?: string, platform?: Platform) => {
+    const q = new URLSearchParams(); if (profile) q.set('profile', profile); if (status) q.set('status', status); if (platform) q.set('platform', platform)
     return request<Job[]>(`/jobs?${q}`)
   },
+  connectGmail: (n: string) => request<{ started: boolean }>(`/profiles/${n}/connect-gmail`, json('POST')),
+  teach: (n: string, job_id: string) => request<{ started: boolean; url: string }>(`/profiles/${n}/teach`, json('POST', { job_id })),
   qa: (profile?: string) => request<QA[]>(`/qa${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`),
   addCustomAnswer: (n: string, match: string, answer: string) => request(`/profiles/${n}/custom-answers`, json('POST', { match, answer })),
   logs: (n: string) => request<AgentEvent[]>(`/profiles/${n}/logs?lines=100`),

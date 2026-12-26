@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react'
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { api, clearToken, getToken, onUnauthorized, setToken } from './lib/api'
 import { ToastProvider } from './components/ui'
+import { usePoll } from './lib/usePoll'
 import Dashboard from './pages/Dashboard'
 import ProfileForm from './pages/ProfileForm'
 import RunPage from './pages/RunPage'
 import Results from './pages/Results'
+import Questions from './pages/Questions'
+import Visibility from './pages/Visibility'
 
 function useDark(): [boolean, () => void] {
   const [dark, setDark] = useState(() => localStorage.getItem('theme') === 'dark' || (!localStorage.getItem('theme') && matchMedia('(prefers-color-scheme: dark)').matches))
@@ -35,6 +38,7 @@ function TokenGate({ onDone }: { onDone: () => void }) {
 }
 
 function Shell({ dark, toggleDark }: { dark: boolean; toggleDark: () => void }) {
+  const { data: inbox } = usePoll(() => api.questions(), 10000)
   const link = ({ isActive }: { isActive: boolean }) => `rounded-md px-3 py-2 text-sm font-medium ${isActive ? 'bg-indigo-600 text-white' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`
   return (
     <>
@@ -44,6 +48,7 @@ function Shell({ dark, toggleDark }: { dark: boolean; toggleDark: () => void }) 
           <NavLink to="/" end className={link}>Dashboard</NavLink>
           <NavLink to="/run" className={link}>Run</NavLink>
           <NavLink to="/results" className={link}>Results</NavLink>
+          <NavLink to="/questions" className={link}>Needs your input{inbox && inbox.open > 0 ? ` (${inbox.open})` : ''}</NavLink>
           <button className="btn-secondary ml-auto" onClick={toggleDark} aria-label="Toggle dark mode">{dark ? '☀ Light' : '☾ Dark'}</button>
         </nav>
       </header>
@@ -52,6 +57,8 @@ function Shell({ dark, toggleDark }: { dark: boolean; toggleDark: () => void }) 
           <Route path="/" element={<Dashboard />} />
           <Route path="/users/new" element={<ProfileForm />} />
           <Route path="/users/:name/edit" element={<ProfileForm />} />
+          <Route path="/users/:name/visibility" element={<Visibility />} />
+          <Route path="/questions" element={<Questions />} />
           <Route path="/run" element={<RunPage />} />
           <Route path="/results" element={<Results />} />
           <Route path="*" element={<Navigate to="/" />} />

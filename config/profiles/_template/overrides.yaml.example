@@ -1,8 +1,8 @@
 # Optional. Rename to overrides.yaml inside the user's folder. Only list what differs from config.yaml.
 # enabled: true
 # search:
-#   keywords: [Backend Developer]
-#   locations: [Hyderabad, Remote]
+#   keywords: [Product Manager]            # your own job titles (any profession)
+#   locations: [Bengaluru, Remote]
 #   experience_min: 2
 #   experience_max: 6
 # profile_update:

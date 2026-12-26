@@ -110,16 +110,22 @@ class AgentScheduler:
     async def run_now(self, kind: Kind, profile: str | None = None, ignore_gates: bool = False) -> RunOutcome:
         """Run immediately (API 'trigger now' / --once). Serialised with scheduled runs."""
         profile = profile or self.profiles[0]
-        async with self.lock_for(profile), self._sem:
+        async with self.lock_for(profile, kind), self._sem:  # Naukri and LinkedIn of the same user do not wait for each other
             out = await self.agent.run(kind, profile)
         self.last_outcome[f"{profile}:{kind}"] = out
         return out
 
-    def lock_for(self, profile: str) -> asyncio.Lock:
-        return self._locks.setdefault(profile, asyncio.Lock())
+    @staticmethod
+    def platform_of(kind: str) -> str:
+        return "linkedin" if kind == "linkedin" else "naukri"
 
-    def is_busy(self, profile: str) -> bool:
-        return self.lock_for(profile).locked()
+    def lock_for(self, profile: str, kind: str = "cycle") -> asyncio.Lock:
+        """One job at a time per profile AND platform (a user's Naukri run and LinkedIn run may overlap; two Naukri runs may not)."""
+        return self._locks.setdefault(f"{profile}:{self.platform_of(kind)}", asyncio.Lock())
+
+    def is_busy(self, profile: str, platform: str | None = None) -> bool:
+        plats = (platform,) if platform else ("naukri", "linkedin")
+        return any(self._locks.get(f"{profile}:{p}") is not None and self._locks[f"{profile}:{p}"].locked() for p in plats)
 
     def status(self) -> dict:
         jobs = self._sched.get_jobs() if self._sched else []

@@ -5,7 +5,7 @@
     python scripts/set_answers.py Jane_Doe --current-ctc 12 --expected-ctc 18 --notice-days 30 --relocate yes
 Defaults when unset: current CTC 15 LPA, expected = current, immediate joiner, willing to relocate.
 Once saved, the agent answers these automatically whenever Naukri (or a company form) asks about CTC, notice period,
-joining time, relocation or serving notice. Remove any remaining TODO(user) lines and set approved: true to go live.
+joining time, relocation or serving notice.
 """
 from __future__ import annotations
 
@@ -76,12 +76,12 @@ def main() -> int:
     path.write_text(text, encoding="utf-8")
     from app.config import ProfileData
     data = ProfileData(**yaml.safe_load(text))
-    left = data.defaulted_fields()
+    left = data.missing_fields()
     todo = text.count("TODO(user)")
     print(f"saved {path.relative_to(ROOT)}")
-    print("defaults still in use for: " + ", ".join(left) if left else "all owner-only answers are set explicitly")
+    print("still not provided (such questions are skipped): " + ", ".join(left) if left else "all owner-only answers are set explicitly")
     if todo:
-        print(f"{todo} TODO(user) comment(s) remain (review them; the agent stays in dry-run until they are gone).")
+        print(f"{todo} TODO(user) comment(s) remain (review them).")
     return 0
 
 

@@ -32,16 +32,10 @@ const STATUS_STYLE: Record<string, string> = {
   needs_human: 'bg-amber-100 text-amber-900', paused: 'bg-amber-100 text-amber-900', stopped: 'bg-slate-200 text-slate-700',
   error: 'bg-red-100 text-red-800', failed: 'bg-red-100 text-red-800', blocked: 'bg-red-100 text-red-800', disabled: 'bg-slate-200 text-slate-500',
 }
-const STATUS_TEXT: Record<string, string> = { needs_human: 'needs you (CAPTCHA/OTP)', blocked: 'paused: Naukri block suspected' }
+const STATUS_TEXT: Record<string, string> = { needs_human: 'needs you (CAPTCHA/OTP)', blocked: 'paused: block suspected (rate limit)' }
 
 export function StatusBadge({ status }: { status: Status | RunStatus }) {
   return <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_STYLE[status] ?? STATUS_STYLE.idle}`}>{STATUS_TEXT[status] ?? status}</span>
-}
-
-export function ModeBadge({ dryRun }: { dryRun: boolean }) {
-  return dryRun
-    ? <span className="rounded bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-800" title="Nothing is submitted">DRY-RUN</span>
-    : <span className="rounded bg-red-600 px-2 py-0.5 text-xs font-bold text-white" title="Applications are really submitted">LIVE</span>
 }
 
 export function Avatar({ name }: { name: string }) {

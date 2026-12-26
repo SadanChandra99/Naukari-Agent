@@ -30,7 +30,6 @@ spec:
                 - {name: APP_ENV, value: cloud}
                 - {name: LLM_PROVIDER, value: groq}
                 - {name: NA_API__ENABLED, value: "false"}
-                - {name: NA_SEARCH__DRY_RUN, value: "true"}
                 - {name: NAUKRI_EMAIL_ME, valueFrom: {secretKeyRef: {name: naukri-email-me, key: latest}}}
                 - {name: NAUKRI_PASSWORD_ME, valueFrom: {secretKeyRef: {name: naukri-password-me, key: latest}}}
                 - {name: GROQ_API_KEY, valueFrom: {secretKeyRef: {name: groq-api-key, key: latest}}}

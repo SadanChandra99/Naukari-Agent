@@ -17,7 +17,7 @@ def test_default_lookup_falls_back_to_example(monkeypatch, tmp_path):
     shutil.copy(ROOT / "config" / "config.example.yaml", tmp_path / "config" / "config.example.yaml")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CONFIG_FILE", raising=False)
-    assert load_settings(env={}).active_profile == "me"
+    assert load_settings(env={}).active_profile == ""  # the shipped example names no person
 
 
 def test_default_lookup_missing_is_a_clear_error(monkeypatch, tmp_path):

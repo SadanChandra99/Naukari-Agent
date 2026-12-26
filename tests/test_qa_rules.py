@@ -101,7 +101,12 @@ def run(c):
 
 
 def agent(repo, llm, **cfg):
+    cfg.setdefault("unanswerable_policy", "use_default")  # these tests exercise the fallbacks; the product default is skip_job
     return QAAgent(QACfg(**cfg), repo, llm)
+
+
+def test_product_default_skips_instead_of_inventing():
+    assert QACfg().unanswerable_policy == "skip_job"
 
 
 def test_llm_answer_is_cached_and_logged(repo, data):
@@ -139,7 +144,9 @@ def test_low_confidence_or_unanswerable_triggers_policy(repo, data):
 def test_use_default_policy(repo, data):
     cfgd = dict(unanswerable_policy="use_default", default_answers={"text": "See resume", "yes_no": "No"})
     down = FakeLLM(fail=True)
-    assert run(agent(repo, down, **cfgd).answer("me", data, Question("Anything else?", "text"))).value == "See resume"
+    assert run(agent(repo, down, **cfgd).answer("me", data, Question("Anything else?", "text"))).value == "See resume"  # explicit config wins
+    blurb = run(agent(repo, down).answer("me", data, Question("Anything else?", "text"))).value
+    assert "years of experience" in blurb and "refer" not in blurb.lower()
     yn = run(agent(repo, down, **cfgd).answer("me", data, Question("Do you hold a clearance?", "radio", ["Yes", "No"])))
     assert yn.value == "No" and yn.source == "default"
     # built-in defaults cover every field type: a question is never left blank or skipped
@@ -152,7 +159,8 @@ def test_use_default_policy(repo, data):
 def test_no_llm_mode_still_answers_rules(repo, data):
     a = agent(repo, None)
     assert run(a.answer("me", data, Question("What is your notice period?", "number"))).value == "30"
-    assert run(a.answer("me", data, Question("Tell us about yourself", "textarea"))).value == "Please refer to my resume."
+    about = run(a.answer("me", data, Question("Tell us about yourself", "textarea"))).value
+    assert "refer" not in about.lower() and "years of experience" in about  # built from the profile, never "see my resume"
 
 
 def test_number_coercion(repo, data):
@@ -161,18 +169,43 @@ def test_number_coercion(repo, data):
     assert res.value == "3"
 
 
-def test_unset_ctc_and_notice_use_defaults(data):
-    data.current_ctc_lpa = 0
-    data.expected_ctc_lpa = 0
-    data.notice_period_days = None
-    d = ProfileData(**{**data.model_dump(), "current_ctc_lpa": 0, "expected_ctc_lpa": 0, "notice_period_days": None})
-    assert (d.current_ctc_lpa, d.expected_ctc_lpa, d.notice_period_days) == (15, 15, 0)
-    assert rule_answer(Question("What is your current CTC?", "number"), d).value == "15"
-    assert rule_answer(Question("Expected salary?", "number"), d).value == "15"
-    assert rule_answer(Question("What is your notice period?", "number"), d).value == "0"
-    assert rule_answer(Question("Are you an immediate joiner?", "radio", ["Yes", "No"]), d).value == "Yes"
-    e = ProfileData(**{**data.model_dump(), "current_ctc_lpa": 12, "expected_ctc_lpa": 0})
-    assert e.expected_ctc_lpa == 12  # expected defaults to current
+def test_unset_ctc_and_notice_are_never_guessed(data):
+    d = ProfileData(**{**data.model_dump(), "current_ctc_lpa": 0, "expected_ctc_lpa": None, "notice_period_days": None})
+    assert (d.current_ctc_lpa, d.expected_ctc_lpa, d.notice_period_days) == (None, None, None)  # 0 = a leftover placeholder
+    for text, kind in (("What is your current CTC?", "number"), ("Expected salary?", "number"), ("What is your notice period?", "number"),
+                       ("Your last working day?", "text"), ("When can you start? start date", "text")):
+        a = rule_answer(Question(text, kind), d)
+        assert a is not None and a.value is None and a.action == "skip_job", text  # the job is skipped, not answered with a made-up number
+    a = rule_answer(Question("Are you an immediate joiner?", "radio", ["Yes", "No"]), d)
+    assert a is not None and a.action == "skip_job"
+    e = ProfileData(**{**data.model_dump(), "current_ctc_lpa": 12, "expected_ctc_lpa": 14, "notice_period_days": 0})
+    assert rule_answer(Question("What is your current CTC?", "number"), e).value == "12"
+    assert rule_answer(Question("What is your notice period?", "number"), e).value == "0"
+    assert rule_answer(Question("Are you an immediate joiner?", "radio", ["Yes", "No"]), e).value == "Yes"
+
+
+def test_skill_listed_without_duration_is_claimed_but_years_not_guessed(data):
+    d = ProfileData(**{**data.model_dump(), "skills": [{"name": "Content Strategy", "years": None}, {"name": "SEO", "years": 4}]})
+    yes = rule_answer(Question("Do you have experience in Content Strategy?", "radio", ["Yes", "No"]), d)
+    assert yes.value == "Yes"
+    yrs = rule_answer(Question("How many years of experience do you have in Content Strategy?", "number"), d)
+    assert yrs.action == "skip_job"  # duration unknown -> not invented
+    assert rule_answer(Question("How many years of experience in SEO?", "number"), d).value == "4"
+
+
+def test_unlisted_skill_in_own_field_is_not_auto_zero(data):
+    d = ProfileData(**{**data.model_dump(), "current_role": "Digital Marketing Manager", "target_roles": ["Growth Marketer"],
+                       "skills": [{"name": "SEO", "years": 4}]})
+    q = Question("How many years of experience in marketing analytics?", "number")
+    assert rule_answer(q, d) is None  # same field as the candidate: left to the LLM / policy instead of answering 0
+    far = Question("How many years of experience with Kubernetes?", "number")
+    assert rule_answer(far, d).value == "0"  # clearly outside the profession: truthful 0
+
+
+def test_versioned_skill_names_match(data):
+    d = ProfileData(**{**data.model_dump(), "skills": [{"name": "Python", "years": 3}, {"name": "Excel 2019", "years": 5}]})
+    assert rule_answer(Question("Years of experience in Python 3?", "number"), d).value == "3"
+    assert rule_answer(Question("Years of experience in Excel?", "number"), d).value == "5"
 
 
 def test_relocation_location_list_picks_your_cities(data):
@@ -189,3 +222,34 @@ def test_face_to_face_interview_is_always_yes(data):
     assert ans(Question("Are you comfortable with a Face to Face interview?", "radio", yn), data) == "Yes"
     assert ans(Question("Can you attend the F2F round on Saturday?", "radio", yn), data) == "Yes"
     assert ans(Question("Is an in-person interview round fine with you?", "text"), data) == "Yes"
+
+
+def test_last_working_day_and_location_ok_and_no_refer_to_resume(repo, data):
+    from datetime import date, timedelta
+    a = agent(repo, None)
+    lwd = run(a.answer("me", data, Question("What is your Last working Day?", "text"))).value
+    assert lwd == (date.today() + timedelta(days=data.notice_period_days or 0)).isoformat()
+    ok = run(a.answer("me", data, Question("The position is for Bangalore location is it ok for you", "radio", ["Yes", "No"])))
+    assert ok.value == "Yes" and ok.source == "rule"
+    for t in ("text", "textarea"):
+        v = run(a.answer("me", data, Question("Have you developed real-time integrations using Kafka? Explain your implementation.", t))).value
+        assert v and "refer" not in v.lower()
+
+
+def test_a_text_box_that_says_in_days_gets_digits_only(data):
+    assert ans(Question("What is your notice period (in days)?", "text"), data) == "30"
+    assert ans(Question("How soon can you join us (in days)?", "text"), data) == "30"
+    assert ans(Question("What is your notice period?", "text"), data) == "30 days"  # no unit in the question: keep the unit
+
+
+def test_age_and_pan_questions(data):
+    for qtext in ("Are you at least 18 years of age or older?", "Are you above 18 years?", "Are you over the age of 18?", "Are you of legal working age?"):
+        assert ans(Question(qtext, "radio", ["Yes", "No"]), data) == "Yes", qtext
+    data.date_of_birth = "2015-01-01"
+    assert ans(Question("Are you at least 18 years of age or older?", "radio", ["Yes", "No"]), data) == "No"  # judged from the real birth date when there is one
+    data.pan_number = ""
+    a = rule_answer(Question("Kindly Mention your pan number?", "text"), data)
+    assert a is not None and a.value is None and a.source == "unset"  # never guessed
+    data.pan_number = "ABCDE1234F"
+    assert ans(Question("Provide your PAN number to check duplicacy of your application", "text"), data) == "ABCDE1234F"
+    assert ans(Question("Do you work for a company panel?", "text"), data) != "ABCDE1234F"

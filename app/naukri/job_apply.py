@@ -110,6 +110,73 @@ class JobApplier:
             await human_pause(self.bc, 0.6)
         return ApplyResult(m.FAILED, "early-access card not found (list changed)")
 
+    async def share_all_early(self, page: Page, blacklist: list[str] | None = None, limit: int = 10 ** 9) -> list[tuple[JobPosting, ApplyResult]]:
+        """Open the early-access page ONCE, load the whole list, and click 'Share interest' on every card (except blacklisted
+        companies). Returns one (job, result) per card seen; cards whose interest was already shared are returned as SKIPPED."""
+        from app.naukri.job_search import EARLY_ACCESS_URL, parse_early_cards
+        from app.util import norm
+        black = [norm(b) for b in (blacklist or []) if b]
+        await goto(page, EARLY_ACCESS_URL, self.bc)
+        await exists(page, "early_card_live", 10000)
+        sel_card = "div.cust-job-tuple.listing-s2j-tuple"
+        count, stable = 0, 0
+        for _ in range(80):  # the list is lazy-loaded: keep scrolling until no new cards appear
+            await page.mouse.wheel(0, 3000)
+            await human_pause(self.bc, 0.6)
+            n = await page.locator(sel_card).count()
+            stable = stable + 1 if n == count else 0
+            count = n
+            if stable >= 4:
+                break
+        log.info("early-access list loaded", extra={"ctx": {"cards": count}})
+
+        async def snapshot() -> list[JobPosting | None]:
+            htmls = await page.eval_on_selector_all(sel_card, "els => els.map(e => e.outerHTML)")
+            out: list[JobPosting | None] = []
+            for h in htmls:
+                parsed = parse_early_cards(h)
+                out.append(parsed[0] if parsed else None)
+            return out
+
+        results: dict[str, tuple[JobPosting, ApplyResult]] = {}
+        shared = 0
+        for _ in range(count * 2 + 10):  # re-read the DOM each time: sharing can re-render or remove cards
+            jobs = await snapshot()
+            nxt = None
+            for i, j in enumerate(jobs):
+                if j is None or j.job_id in results:
+                    continue
+                if black and j.company and any(b in norm(j.company) or norm(j.company) in b for b in black):
+                    results[j.job_id] = (j, ApplyResult(m.SKIPPED, f"company blacklisted ({j.company})"))
+                    continue
+                btn = page.locator(sel_card).nth(i).locator("button:has-text('Share interest')").first
+                if not await btn.count():
+                    results[j.job_id] = (j, ApplyResult(m.SKIPPED, "interest already shared"))
+                    continue
+                if shared >= limit:
+                    return list(results.values())
+                nxt = (i, j, btn)
+                break
+            if nxt is None:
+                break
+            i, j, btn = nxt
+            try:
+                await human_click(self.bc, btn)
+                await human_pause(self.bc, 1.0)
+                card = page.locator(sel_card).nth(i)
+                done = not await card.locator("button:has-text('Share interest')").count() or \
+                    bool(await card.locator("button.shared, :text('Interest shared')").count())
+                if not done:  # the page may have re-rendered: check by identity
+                    again = await snapshot()
+                    k = next((x for x, y in enumerate(again) if y and y.job_id == j.job_id), None)
+                    done = k is None or not await page.locator(sel_card).nth(k).locator("button:has-text('Share interest')").count()
+                results[j.job_id] = (j, ApplyResult(m.APPLIED, "early access: interest shared") if done
+                                     else ApplyResult(m.FAILED, "clicked Share interest but no confirmation"))
+                shared += int(done)
+            except Exception as e:  # noqa: BLE001 - one stuck card must not stop the rest
+                results[j.job_id] = (j, ApplyResult(m.FAILED, f"share interest failed: {type(e).__name__}"))
+        return list(results.values())
+
     async def apply(self, page: Page, job: JobPosting, data: ProfileData, profile: str, resume_path: str = "", allow_external: bool = True,
                     exclude_companies: list[str] | None = None) -> ApplyResult:
         self.resume_path, self.person_name = resume_path, data.name

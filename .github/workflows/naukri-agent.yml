@@ -13,7 +13,6 @@ on:
   workflow_dispatch:
     inputs:
       kind: {description: "update | search | apply | all", default: "all"}
-      live: {description: "true = really apply", default: "false"}
 
 concurrency: {group: naukri-agent, cancel-in-progress: false}
 
@@ -52,9 +51,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          MODE=--dry-run
-          if [ "${{ github.event.inputs.live }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" -a "${{ vars.NAUKRI_LIVE }}" = "true" ]; then MODE=--live; fi
-          python -m app --once "${{ github.event.inputs.kind || 'all' }}" --profile me $MODE
+          python -m app --once "${{ github.event.inputs.kind || 'all' }}" --profile me
       - name: Save state
         if: always()
         uses: actions/cache/save@v4

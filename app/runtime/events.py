@@ -15,6 +15,7 @@ from typing import Any, AsyncIterator
 from app.logging_setup import RedactFilter
 
 CURRENT_PROFILE: contextvars.ContextVar[str] = contextvars.ContextVar("current_profile", default="")
+CURRENT_PLATFORM: contextvars.ContextVar[str] = contextvars.ContextVar("current_platform", default="")  # naukri | linkedin
 
 _TYPES = {"apply result": "apply", "evaluated": "evaluated", "Q&A": "qa", "profile update finished": "update",
           "run failed": "error", "challenge solved manually": "challenge_solved"}
@@ -93,4 +94,7 @@ class EventLogHandler(logging.Handler):
             json.dumps(ctx, default=str)
         except Exception:  # noqa: BLE001
             ctx = {}
-        self.bus.publish(profile, typ, msg, {k: v for k, v in ctx.items() if k != "profile"}, record.levelname)
+        data = {k: v for k, v in ctx.items() if k not in ("profile", "platform")}
+        if platform := CURRENT_PLATFORM.get():
+            data["platform"] = platform
+        self.bus.publish(profile, typ, msg, data, record.levelname)

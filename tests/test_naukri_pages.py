@@ -238,7 +238,7 @@ def test_zero_caps_mean_unlimited_and_cycles_stop_when_idle(repo, monkeypatch):
     from app.config import load_settings
     from pathlib import Path
     s = load_settings(Path(__file__).resolve().parents[1] / "config" / "config.example.yaml", env={})
-    s.search.max_applications_per_day = 0; s.search.max_applications_per_run = 0; s.search.dry_run = False
+    s.search.max_applications_per_day = 0; s.search.max_applications_per_run = 0
     for i in range(12):  # more than the old per-run/day caps
         repo.add_job("me", {"job_id": f"j{i}", "url": "u", "title": "t", "company": "c", "posted_hours": i}, "queued", 90)
     agent = Agent(s, repo, notifier=type("N", (), {"notify": staticmethod(lambda *a, **k: _noop())})(), llm=None)
@@ -251,7 +251,7 @@ def test_zero_caps_mean_unlimited_and_cycles_stop_when_idle(repo, monkeypatch):
     real_sleep = asyncio.sleep
     monkeypatch.setattr("app.agent.asyncio.sleep", lambda *_: real_sleep(0))
     out = asyncio.run(agent._apply(sess, s.get_profile("me"), s.load_profile_data(s.get_profile("me"))))
-    assert "12 applied of 12 queued" in out and agent._last_applied == 12
+    assert "12 applied of 12 queued" in out
 
 
 async def _noop():

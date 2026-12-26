@@ -29,15 +29,16 @@ def test_heuristics_extract_contact_experience_skills() -> None:
     assert d["total_experience_years"] == 7.5
     assert (d["current_company"], d["current_role"]) == ("Acme Technologies Pvt Ltd", "Senior Software Engineer")
     skills = {s["name"]: s["years"] for s in d["skills"]}
-    assert skills["Java"] == 7.5 and skills["Kafka"] == 5.0 and skills["Python"] == 0  # years only from roles that use the skill
+    assert skills["Java"] == 7.5 and skills["Spring Boot"] == 5.0 and skills["Python"] is None  # years only from roles that use the skill; unknown stays unknown
     assert d["education"][0]["degree"] == "B.Tech" and d["education"][0]["year"] == 2019
 
 
-def test_generated_yaml_uses_agreed_defaults() -> None:
+def test_generated_yaml_never_invents_personal_facts() -> None:
     text = to_profile_yaml(heuristic_extract(CV, date(2026, 12, 22)))
     data = ProfileData(**yaml.safe_load(text))
-    assert (data.current_ctc_lpa, data.expected_ctc_lpa, data.notice_period_days, data.willing_to_relocate) == (15, 15, 0, True)
-    assert data.preferred_locations[0] == "Hyderabad" and "TODO(user)" not in text
+    assert (data.current_ctc_lpa, data.expected_ctc_lpa, data.notice_period_days, data.willing_to_relocate) == (None, None, None, False)
+    assert data.missing_fields() == ["current_ctc_lpa", "expected_ctc_lpa", "notice_period_days"]
+    assert data.preferred_locations == ["Hyderabad"] and "TODO(user)" not in text  # the CV's own city, nothing hard-coded
 
 
 def test_overlapping_roles_are_not_double_counted() -> None:
@@ -45,19 +46,14 @@ def test_overlapping_roles_are_not_double_counted() -> None:
     assert heuristic_extract(cv, date(2026, 1, 1))["total_experience_years"] == 3.0
 
 
-def test_approval_gate_forces_dry_run(tmp_path: Path) -> None:
+def test_there_is_no_approval_gate_or_dry_run(tmp_path: Path) -> None:
     folder = tmp_path / "u"
     folder.mkdir()
-    (folder / "profile_data.yaml").write_text("name: x\n")
+    (folder / "profile_data.yaml").write_text("name: x\ntotal_experience_years: 1  # TODO(user)\n")
     prof = ProfileCfg(name="u", folder=str(folder), profile_data_path=str(folder / "profile_data.yaml"))
     s = Settings(profiles=[prof])
-    s.search.dry_run = False
-    (folder / "overrides.yaml").write_text("approved: false\n")
-    assert s.effective_search(prof).dry_run is True
-    (folder / "overrides.yaml").write_text("approved: true\n")
-    assert s.effective_search(prof).dry_run is False  # live re-read, no restart
-    (folder / "profile_data.yaml").write_text("name: x\ntotal_experience_years: 1  # TODO(user)\n")
-    assert s.effective_search(prof).dry_run is True  # unresolved placeholders keep it dry-run
+    (folder / "overrides.yaml").write_text("approved: false\n")  # a leftover from the old gate is ignored
+    assert not hasattr(s, "apply_allowed") and not hasattr(s.effective_search(prof), "dry_run")
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -81,7 +77,7 @@ def test_inbox_to_user_folder_and_dedupe(tmp_path: Path) -> None:
     folder = tmp_path / "profiles" / "Ravi_Kumar"
     assert (folder / "resume.docx").exists() and (folder / "profile_data.yaml").exists()
     ov = yaml.safe_load((folder / "overrides.yaml").read_text())
-    assert ov["approved"] is False and ov["search"]["locations"][0] == "Hyderabad"
+    assert "approved" not in ov and ov["search"]["locations"][0] == "Hyderabad"
     assert not f.exists() and list((tmp_path / "done").glob("*ravi_cv.docx"))
     # same file dropped again -> duplicate, folder untouched
     make_docx(f, CV)
@@ -149,7 +145,57 @@ def test_set_answers_script_fills_and_clears_todos(tmp_path, monkeypatch) -> Non
         assert r.returncode == 0, r.stderr
         d = ProfileData(**yaml.safe_load((folder / "profile_data.yaml").read_text()))
         assert (d.current_ctc_lpa, d.expected_ctc_lpa, d.notice_period_days, d.willing_to_relocate) == (12, 18, 30, True)
-        assert d.preferred_locations == ["Pune", "Hyderabad"] and d.defaulted_fields() == []
+        assert d.preferred_locations == ["Pune", "Hyderabad"] and d.missing_fields() == []
     finally:
         import shutil
         shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- any profession ---------------------------------------------------
+def _fixture(name: str) -> str:
+    return (Path(__file__).parent / "fixtures" / name).read_text()
+
+
+def test_marketing_cv_is_extracted_without_any_tech_assumptions() -> None:
+    d = heuristic_extract(_fixture("cv_marketing.txt"), date(2026, 12, 22))
+    assert (d["name"], d["email"], d["location"]) == ("Priya Nair", "priya.nair@example.com", "Mumbai")
+    assert (d["current_company"], d["current_role"]) == ("BrightCart Retail", "Senior Digital Marketing Manager")
+    names = {s["name"] for s in d["skills"]}
+    assert {"Performance Marketing", "SEO", "Content Strategy", "Budget Management", "HubSpot", "Google Analytics 4"} <= names
+    assert d["target_roles"][:2] == ["Senior Digital Marketing Manager", "Marketing Executive"]
+    assert d["education"][0]["degree"] == "MBA"
+    yaml_text = to_profile_yaml(d)
+    assert "Java" not in yaml_text and "Hyderabad" not in yaml_text and "15" not in yaml_text.split("skills:")[0].replace("2018", "")
+
+
+def test_product_manager_cv_is_extracted_without_any_tech_assumptions() -> None:
+    d = heuristic_extract(_fixture("cv_product.txt"), date(2026, 12, 22))
+    assert (d["name"], d["location"], d["phone"]) == ("Arjun Mehta", "Bengaluru", "9811122233")
+    assert (d["current_company"], d["current_role"]) == ("PayWave", "Senior Product Manager")
+    names = {s["name"] for s in d["skills"]}
+    assert {"Product Strategy", "User Research", "Stakeholder Management", "Mixpanel", "A/B Testing"} <= names
+    assert d["total_experience_years"] == 7.5
+    assert d["target_roles"] == ["Senior Product Manager", "Associate Product Manager"]
+
+
+def test_new_user_search_config_comes_from_their_own_cv(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    ob = Onboarder(s, None, Notifier(s.notify), naukri=False)
+    cv = tmp_path / "Priya_Nair_Resume.docx"
+    make_docx(cv, _fixture("cv_marketing.txt"))
+    rep = asyncio.run(ob.process(cv))
+    assert rep["user"], rep
+    ov = yaml.safe_load((Path(s.profiles_dir) / rep["user"] / "overrides.yaml").read_text())["search"]
+    assert ov["keywords"][0] == "Senior Digital Marketing Manager" and ov["locations"] == ["Mumbai"]
+    assert "Developer" not in " ".join(ov["keywords"]) and "intern" in ov["exclude_keywords"]
+
+
+def test_fresher_is_not_told_to_avoid_internships(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    ob = Onboarder(s, None, Notifier(s.notify), naukri=False)
+    cv = tmp_path / "Fresh_Grad.docx"
+    make_docx(cv, "Neha Rao\nPune | neha@example.com | 9000011111\n\nEXPERIENCE\nMarketing Intern - Zed Media    Jan 2026 - Present\n"
+                  "• Wrote social media copy for three consumer brands every week.\n\nSKILLS\nCopywriting, Canva\n")
+    rep = asyncio.run(ob.process(cv))
+    ov = yaml.safe_load((Path(s.profiles_dir) / rep["user"] / "overrides.yaml").read_text())["search"]
+    assert "exclude_keywords" not in ov

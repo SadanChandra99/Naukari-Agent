@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 
 from app.ai.provider import LLMProvider, extract_json
@@ -28,6 +29,16 @@ def _canon_loc(s: str) -> str:
 
 def _loc_tokens(location: str) -> set[str]:
     return {_canon_loc(p) for p in location.replace("/", ",").replace("|", ",").split(",") if p.strip()}
+
+
+def location_matches(job_location: str, wanted: set[str]) -> bool:
+    """True when the job's place is one of the wanted cities. Job sites decorate places: 'Hyderabad (On-site)', 'Pune City', 'Greater Bengaluru Area',
+    'Bengaluru East (Hybrid)', 'Hyderabad, Telangana, India': the wanted city only has to appear as a whole word once the decoration is ignored."""
+    if _loc_tokens(job_location) & wanted:
+        return True
+    plain = norm(re.sub(r"\([^)]*\)", " ", job_location))  # drop "(On-site)", "(Hybrid)", "(Remote)"
+    names = set(wanted) | {alias for alias, canon in _ALIASES.items() if canon in wanted}
+    return any(contains_term(plain, name) for name in names if name)
 
 
 @dataclass
@@ -85,7 +96,7 @@ class Matcher:
 
         wanted = {_canon_loc(x) for x in [*cfg.locations, *data.preferred_locations, data.location] if x}
         if job.location and wanted and not any(r in job.location.lower() for r in _REMOTE):
-            if not (_loc_tokens(job.location) & wanted):
+            if not location_matches(job.location, wanted):
                 return f"location mismatch ({job.location})"
 
         if cfg.job_type and job.employment_type:
@@ -131,7 +142,7 @@ class Matcher:
         wanted = {_canon_loc(x) for x in [*cfg.locations, *data.preferred_locations, data.location] if x}
         if not job.location:
             loc = 0.6
-        elif any(r in job.location.lower() for r in _REMOTE) or (_loc_tokens(job.location) & wanted):
+        elif any(r in job.location.lower() for r in _REMOTE) or location_matches(job.location, wanted):
             loc = 1.0
         else:
             loc = 0.2
@@ -140,13 +151,15 @@ class Matcher:
         comp = norm(job.company)
         if comp and any(norm(w) and (contains_term(comp, norm(w)) or contains_term(norm(w), comp)) for w in cfg.company_whitelist):
             score += 10
-            reasons.append("preferred (product) company +10")
-        # higher stated pay is preferred
-        if job.salary_max_lpa is not None:
-            bonus = 8 if job.salary_max_lpa >= 35 else 5 if job.salary_max_lpa >= 25 else 2 if job.salary_max_lpa >= 18 else 0
+            reasons.append("preferred company +10")
+        # Pay: judged against THIS candidate's own expectation (a fixed LPA scale would suit one profession only).
+        ref = data.expected_ctc_lpa or data.current_ctc_lpa
+        if job.salary_max_lpa is not None and ref:
+            ratio = job.salary_max_lpa / ref
+            bonus = 8 if ratio >= 1.5 else 5 if ratio >= 1.25 else 2 if ratio >= 1.0 else 0
             if bonus:
                 score += bonus
-                reasons.append(f"high pay ({job.salary_max_lpa:g} LPA) +{bonus}")
+                reasons.append(f"pay {job.salary_max_lpa:g} LPA vs your {ref:g} +{bonus}")
         return min(100.0, round(score, 1)), reasons
 
     # ---- LLM score for borderline cases ------------------------------------ #
@@ -155,8 +168,8 @@ class Matcher:
             return None
         system = ("You are a strict recruiter assistant. Rate how well the job fits the candidate from 0 to 100, "
                   "using only the information given. Reply with JSON: {\"score\": number, \"reason\": string}."
-                  + (f"\n\nOWNER'S PREFERENCES (use them when judging fit):\n{self.context}" if self.context else ""))
-        prompt = (f"CANDIDATE:\n{data.llm_context()}\n\nJOB:\nTitle: {job.title}\nCompany: {job.company}\n"
+                  + (f"\n\nSTANDING POLICY (use it when judging fit):\n{self.context}" if self.context else ""))
+        prompt = (f"CANDIDATE:\n{data.llm_context()}\n\nCANDIDATE'S OWN PREFERENCES (notes): {data.notes or 'none'}\n\nJOB:\nTitle: {job.title}\nCompany: {job.company}\n"
                   f"Location: {job.location}\nExperience: {job.experience_text}\nSkills: {', '.join(job.skills)}\n"
                   f"Description: {job.description[:3000]}")
         try:

@@ -6,9 +6,9 @@ import { validateParams } from '../lib/validate'
 import type { FieldSchema, Values } from '../lib/types'
 
 const schema: FieldSchema[] = [
-  { key: 'notice_period_days', label: 'Notice period (days)', help: '0 = immediate joiner.', type: 'integer', default: 0, group: 'Your details', target: 'profile', ge: 0, le: 180 },
-  { key: 'current_ctc_lpa', label: 'Current CTC (LPA)', help: '', type: 'number', default: 15, group: 'Your details', target: 'profile', ge: 0, le: 500 },
-  { key: 'locations', label: 'Search locations', help: '', type: 'list', default: ['Hyderabad'], group: 'Where', target: 'search' },
+  { key: 'notice_period_days', label: 'Notice period (days)', help: '0 = immediate joiner.', type: 'integer', default: null, group: 'Your details', target: 'profile', ge: 0, le: 180 },
+  { key: 'current_ctc_lpa', label: 'Current CTC (LPA)', help: '', type: 'number', default: null, group: 'Your details', target: 'profile', ge: 0, le: 500 },
+  { key: 'locations', label: 'Search locations', help: '', type: 'list', default: [], group: 'Where', target: 'search' },
 ]
 
 function Harness({ onSet }: { onSet: (k: string, v: unknown) => void }) {
@@ -17,26 +17,31 @@ function Harness({ onSet }: { onSet: (k: string, v: unknown) => void }) {
     onChange={(k, v) => { onSet(k, v); setValues((p) => ({ ...p, [k]: v })) }} onReset={(k) => setValues((p) => ({ ...p, [k]: null }))} />
 }
 
-it('shows defaults, validates inline, and supports reset to default', async () => {
+it('never presents an unset personal fact as a value, validates inline, and can clear a field', async () => {
   const onSet = vi.fn()
   render(<Harness onSet={onSet} />)
-  expect(screen.getByText(/Using default \(15\)/)).toBeInTheDocument()
+  expect(screen.getAllByText(/Not set\./).length).toBeGreaterThan(0)  // CTC is empty, not "15"
   const ctc = screen.getByLabelText('Current CTC (LPA)')
+  expect(ctc).toHaveValue(null)
   await userEvent.type(ctc, '-3')
   expect(await screen.findByRole('alert')).toHaveTextContent(/at least 0/)
   await userEvent.clear(ctc)
   await userEvent.type(ctc, '12')
   expect(screen.queryByRole('alert')).toBeNull()
-  await userEvent.click(screen.getByRole('button', { name: /reset to default \(15\)/i }))
-  expect(screen.getByText(/Using default \(15\)/)).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: /clear/i }))
+  expect(screen.getAllByText(/Not set\./).length).toBeGreaterThan(0)
 })
 
-it('immediate-joiner checkbox sets notice to 0 and back', async () => {
+it('notice period starts empty (not "immediate joiner") and the checkbox sets 0 and back', async () => {
   const onSet = vi.fn()
   render(<Harness onSet={onSet} />)
   const cb = screen.getByLabelText(/immediate joiner/i)
-  expect(cb).toBeChecked()
+  expect(cb).not.toBeChecked()
+  expect(screen.getByLabelText('Notice period (days)')).toHaveValue(null)
   await userEvent.click(cb)
+  expect(onSet).toHaveBeenLastCalledWith('notice_period_days', 0)
+  expect(screen.getByLabelText(/immediate joiner/i)).toBeChecked()
+  await userEvent.click(screen.getByLabelText(/immediate joiner/i))
   expect(onSet).toHaveBeenLastCalledWith('notice_period_days', 30)
 })
 

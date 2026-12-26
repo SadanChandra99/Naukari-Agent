@@ -1,51 +1,50 @@
-# CONTEXT: owner's requirements and everything learned so far
+# CONTEXT: product policy and everything learned about Naukri so far
 
 This file is read by the agent at startup (`context_file: CONTEXT.md`, override with `NA_CONTEXT_FILE`).
-- The block between the `LLM:START` / `LLM:END` markers is injected into the LLM prompts (Ollama, Groq, Gemini…),
-  so keep it short and unambiguous. It guides **judgement** (job fit, answers to unusual questions).
-- Hard behaviour (no application cap, company lists, ordering, retries, fallbacks…) is enforced in **code and
-  config**, not by the LLM. Sections 3–8 describe that behaviour so the code, the config and the LLM stay aligned.
+- The block between the `LLM:START` / `LLM:END` markers is injected into the LLM prompts (Ollama, Groq, Gemini...), so keep it
+  short and unambiguous. It is **product policy that applies to every user, in every profession**. Nothing in it may be
+  specific to one person or one field.
+- Everything about a *person* lives in that person's folder `config/profiles/<name>/`: `profile_data.yaml` (facts + free-text
+  `notes` with their preferences) and `overrides.yaml` (search settings). Those are passed to the LLM per candidate.
+- Hard behaviour (caps, company lists, ordering, retries, fallbacks...) is enforced in **code and config**, not by the LLM.
 - Keep **secrets out of this file** (passwords, API keys, tokens live only in `.env` / the cloud secret store).
-- Facts about the candidate (skills, years, location, notice, links) live in
-  `config/profiles/<name>/profile_data.yaml`: the single source of truth. This file holds *preferences and policy*.
 
 <!-- LLM:START -->
-You are the decision assistant of an automated Naukri job-application agent working for ONE candidate (see
-CANDIDATE DATA for facts). Follow these standing requirements:
+You are the decision assistant of an automated Naukri job-application agent. It serves many different people, in any
+profession (engineering, marketing, product, sales, finance, operations, design, healthcare, teaching and more). Each request
+contains ONE candidate's data; judge everything from THAT candidate's field, titles, skills and notes only.
 
-GOAL: apply to as many relevant jobs as possible every day, freshest postings first, with no daily cap.
-
-PREFER: product-based companies and high-paying roles (stated pay of 20+ LPA is good, 30+ is excellent).
-AVOID / never apply: IT-services and staffing firms (Infosys, TCS, Cognizant, Wipro, HCL, Tech Mahindra,
-Capgemini, Accenture, LTIMindtree, Mphasis, Virtusa, Coforge, Hexaware and similar), interns, trainees, unpaid roles.
-Relevant roles: Forward Deployed Engineer (FDE) / solutions / integration engineer roles (customer-facing, Java/Python, APIs, AI/LLM), Java / Spring Boot / Kafka / microservices backend, software engineer and SDE roles, ~3-7 years
-experience, locations Hyderabad, Bengaluru, Pune, Chennai (or remote). Roles that are clearly another stack
-(Python-only data science, frontend-only, testing-only, embedded) are a poor fit.
+JUDGING JOB FIT: a job fits when its title, responsibilities and required skills belong to the candidate's own profession and
+seniority (their current role, past titles, target roles and skills). Roles from an unrelated field are a poor fit. Respect the
+candidate's own preferences in "notes" (companies, locations, pay, remote, shifts); they are the candidate's, not yours.
 
 ANSWERING SCREENING QUESTIONS (truth first, never invent facts):
 - Use ONLY the candidate data. If a fact is not in it and cannot be directly inferred, say it is not answerable.
-- Current CTC and expected CTC: answer exactly what the candidate data says (the owner explicitly chose 0 LPA).
-- Notice period: use the candidate data (60 days). Relocation: yes, to the candidate's preferred cities.
-- "How did you hear about us": Naukri.com. Work authorisation for India: Yes.
+- Never state a salary, notice period, date, employer, qualification or skill that is not in the candidate data.
+- A skill listed with years > 0 means "Yes, experienced". A skill listed without years may be claimed as known but its
+  duration must not be guessed. A skill that is not listed cannot be claimed.
 - Pick exactly one of the offered options when options are given; numbers must be digits only; keep text short.
-- A skill with years > 0 means "Yes, experienced". A skill not listed means you cannot claim it.
+- "How did you hear about us": Naukri.com.
 
-NEVER: invent employers, skills, certifications, salaries or dates; create accounts on company sites; claim an
-application succeeded without a confirmation.
+NEVER: invent employers, skills, certifications, salaries or dates; create accounts on company sites without the candidate's
+permission; claim an application succeeded without a confirmation.
 <!-- LLM:END -->
 
 ---
 
-## 0. Standing rules (owner, 2026-12-09)
+## 0. Standing rules
 
-- For EVERY profile (me, friend) each run must: apply live (not dry-run) to relevant job postings AND share interest in
-  relevant Early-access roles; answer chatbot questions only from that profile's data (never filler text);
-  then CONFIRM the result: the agent marks a job `applied` only after the "Applied" label / confirmation is seen, and
+- For EVERY profile each run must: apply (every run is live; there is no dry-run mode) to relevant job postings AND share interest in relevant
+  Early-access roles when that is enabled for the profile; answer chatbot questions only from that profile's data (never filler
+  text); then CONFIRM the result: the agent marks a job `applied` only after the "Applied" label / confirmation is seen, and
   `scripts/verify_applied.py <profile>` cross-checks against Naukri's Applies page (/myapply/historypage).
+- **Nothing is hard-coded to a profession, city or salary scale.** Skills, titles, locations and search keywords come from the
+  user's CV and preferences; anything a CV cannot contain (current/expected CTC, notice period, relocation) is asked for in the UI and
+  is **never guessed**: a screening question that needs a missing fact is not answered and that job is skipped.
 
 ## 1. Purpose
 
-Automate a Naukri job search end to end for the owner, locally (Ollama) or in the cloud (hosted free LLM):
+Automate a Naukri job search end to end for each user (any profession), locally (Ollama) or in the cloud (hosted free LLM):
 1. keep the profile fresh and complete, 2. discover relevant jobs (search, recommended, early access, NVites),
 3. apply to as many as possible every day, answering recruiter/screening questions truthfully, 4. keep going on its own.
 
@@ -61,14 +60,17 @@ Automate a Naukri job search end to end for the owner, locally (Ollama) or in th
 
 ## 3. What to apply to
 
+Every setting below is **per user** (`overrides.yaml` `search:`, editable in the UI); the global config only holds neutral defaults.
+
 | Rule | Behaviour in code/config |
 |---|---|
-| Product companies preferred | `search.company_whitelist` (~110 names) → **+10** score |
-| Service/staffing firms excluded | `search.company_blacklist` (~57 names), whole-word match (so "TCS" ≠ "Etcsoft") |
-| High pay preferred | stated max pay ≥18 LPA +2, ≥25 +5, ≥35 +8; `salary_min_lpa: 20` skips jobs whose stated max is lower; undisclosed pay is NOT rejected |
-| Excluded keywords | `intern`, `unpaid`, `trainee`, `walk-in`, `fresher` |
-| Experience / location | `experience_min: 3`, `experience_max: 7`; Hyderabad, Bengaluru, Pune, Chennai (+ remote) with Bangalore/Bengaluru-style aliases |
-| Keywords | Java Developer, Java Spring Boot Developer, Backend Engineer, Software Development Engineer, SDE 2 Java, Senior Software Engineer Java |
+| Job titles / keywords | from the CV's own titles (+ optional LLM suggestions), editable in the UI; never a built-in list |
+| Locations | the CV city, plus any the user adds; empty = the user's current city |
+| Experience range | CV total experience, minus 1 / plus 3 years (editable) |
+| Preferred companies | `search.company_whitelist` (the user's own list) → **+10** score |
+| Companies to avoid | `search.company_blacklist` (the user's own list), whole-word match (so "TCS" ≠ "Etcsoft") |
+| Pay | judged against the user's **own** expected CTC: stated max pay ≥1.0× +2, ≥1.25× +5, ≥1.5× +8 (no bonus if the user gave no CTC); `salary_min_lpa` is optional; undisclosed pay is NOT rejected |
+| Excluded keywords | the user's own; onboarding adds `intern`, `unpaid`, `trainee` only for users with 2+ years of experience (freshers want them) |
 | Score | rule score (skills 55 %, title 15 %, experience 20 %, location 10 %) + bonuses; LLM blends in only for borderline scores; `min_match_score: 70` |
 
 **Sources** (all feed one queue): keyword search (`sort=f` newest first), recommended jobs, **early-access roles**
@@ -83,8 +85,10 @@ The search widens its time window only when nothing relevant is left waiting: `f
 - *Questions*: custom answers → rules (notice period → nearest bucket, CTC, years per skill, total experience, location,
   relocation incl. "which of these cities", company, role, education, names, links) → cache → LLM → policy
   (`unanswerable_policy: skip_job`).
-- *CTC*: the owner explicitly wants **0 LPA** answered for current and expected CTC (`answer_ctc_even_if_zero: true`).
-  Without that flag a CTC of 0 is treated as "unset" and the job is skipped.
+- *CTC / notice period*: answered only from the user's own `profile_data.yaml`. If a value is not set, the question is **not**
+  answered and the job is skipped (`skip_job`); nothing is guessed. A stored 0 CTC is treated as "not provided".
+- *Skill years*: only from the CV's dated roles. A skill listed without a duration can be claimed as known, but its years are
+  never invented (such "how many years" questions are skipped).
 - *Resume step* ("Please upload your resume / Upload Resume / I'll do it later"): try uploading the local CV; if Naukri
   rejects it or Save stays disabled, click **"I'll do it later"** so the resume already on the profile is used, and **continue
   applying**. Also handled when it appears as a popup outside the chatbot.
@@ -150,6 +154,10 @@ notifications if configured) and keeps going with the next job.
 - This file is read in both. Set `NA_CONTEXT_FILE=/path/CONTEXT.md` to use another file; the whole repo copy is baked into the Docker image.
 
 ## 10. Change log (newest first)
+
+- Parallel runs are keyed by (user, site): Naukri + LinkedIn of the same user and different users all run side by side; the run counter moved off the shared Agent into a per-run ContextVar.
+- LinkedIn module: Easy Apply + employer/ATS sites, read-only on the LinkedIn profile (code-level click guard), "Needs your input" inbox for anything it would otherwise guess, separate breaker/session; see docs/LINKEDIN.md.
+- Profile visibility: market scan of live listings -> ranked real skills, headline, summary, extra titles; truthfulness-guarded (gap skills never written).
 
 - Context file + LLM brief; daemon runs `cycle` jobs; unlimited daily applications.
 - Fixed Naukri "Oops" screens: `sort=f`; robust detector; reload/alternate-URL/warm-up; apply-flow recovery; watchdog diagnostics.

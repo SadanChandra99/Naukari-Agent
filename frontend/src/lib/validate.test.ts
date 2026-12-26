@@ -28,3 +28,19 @@ describe('validateParams', () => {
     expect(validateParams(schema, { experience_min: 8, experience_max: 3 }).experience_max).toMatch(/at least the minimum/)
   })
 })
+
+import { humanInterval, intervalMinutes } from './validate'
+
+describe('intervalMinutes', () => {
+  it('converts hours and enforces the 5 minute .. 24 hour range', () => {
+    expect(intervalMinutes('30', 'minutes')).toEqual({ minutes: 30, error: '' })
+    expect(intervalMinutes('1.5', 'hours')).toEqual({ minutes: 90, error: '' })
+    expect(intervalMinutes('2', 'minutes').error).toMatch(/at least 5/i)
+    expect(intervalMinutes('25', 'hours').error).toMatch(/at most 24/i)
+    expect(intervalMinutes('', 'minutes').error).toMatch(/number/i)
+    expect(intervalMinutes('abc', 'hours').error).toMatch(/number/i)
+  })
+  it('describes intervals for humans', () => {
+    expect([humanInterval(30), humanInterval(60), humanInterval(120), humanInterval(90)]).toEqual(['30 minutes', '1 hour', '2 hours', '1 h 30 min'])
+  })
+})

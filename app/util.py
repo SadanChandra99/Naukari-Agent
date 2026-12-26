@@ -24,6 +24,17 @@ def contains_term(text_norm: str, term_norm: str) -> bool:
     return bool(term_norm) and f" {term_norm} " in f" {text_norm} "
 
 
+_NOT_A_TITLE = re.compile(r"walk[\s-]*in|face[\s-]*to[\s-]*face|\binterview\b|\|\||\bhiring\b|\burgent\b|\bopenings?\b|\b\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", re.I)
+
+
+def clean_job_title(raw: str) -> str:
+    """A usable search keyword from a string that may be a whole listing title: first segment before '|', no ads/dates. '' when it is not a title."""
+    t = re.sub(r"\s+", " ", (raw or "").split("|")[0]).strip(" -,;")
+    if not t or len(t) > 60 or len(t.split()) > 7 or _NOT_A_TITLE.search(raw or ""):
+        return ""
+    return t
+
+
 def to_float(s: str | None) -> float | None:
     try:
         return float(str(s).replace(",", "").strip())

@@ -21,8 +21,7 @@
       "mountPoints": [{ "sourceVolume": "agent-data", "containerPath": "/data" }],
       "environment": [
         { "name": "APP_ENV", "value": "cloud" },
-        { "name": "LLM_PROVIDER", "value": "groq" },
-        { "name": "NA_SEARCH__DRY_RUN", "value": "true" }
+        { "name": "LLM_PROVIDER", "value": "groq" }
       ],
       "secrets": [
         { "name": "NAUKRI_EMAIL_ME", "valueFrom": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/naukri/email_me" },

@@ -114,5 +114,8 @@ def test_service_companies_blocked_product_preferred_and_pay_bonus(data, cfg):
     assert m.hard_filters(job(company="Etcsoft Labs"), data, cfg) == ""  # whole-word match: 'tcs' is not inside 'Etcsoft'
     cfg.company_whitelist = ["Atlassian"]
     base, _ = m.rule_score(job(company="Randomco", salary_max_lpa=None), data, cfg.model_copy(update={"company_whitelist": []}))
+    data = data.model_copy(update={"expected_ctc_lpa": 20})  # pay is judged against THIS candidate's expectation
     boosted, reasons = m.rule_score(job(company="Atlassian", salary_max_lpa=40), data, cfg)
-    assert boosted == min(100, base + 10 + 8) and any("high pay" in r for r in reasons)
+    assert boosted == min(100, base + 10 + 8) and any("pay 40" in r for r in reasons)
+    no_ref = data.model_copy(update={"expected_ctc_lpa": None, "current_ctc_lpa": None})
+    assert not any("pay" in r for r in m.rule_score(job(salary_max_lpa=40), no_ref, cfg)[1])  # no expectation -> no pay bonus

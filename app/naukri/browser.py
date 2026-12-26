@@ -101,9 +101,12 @@ class NaukriSession:
                 await self.save_state()
         except Exception as e:  # noqa: BLE001
             log.warning("could not save session state: %s", type(e).__name__)
-        await self.context.close()
-        await self.browser.close()
-        await self._pw.stop()
+        # The browser may already be gone (its window was closed, it crashed, the run was stopped): closing it again must never fail the run.
+        for step in (self.context.close, self.browser.close, self._pw.stop):
+            try:
+                await step()
+            except Exception as e:  # noqa: BLE001
+                log.info("browser cleanup: %s", str(e)[:90])
 
 
 # --------------------------------------------------------------------------- #

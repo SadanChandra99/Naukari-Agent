@@ -4,14 +4,13 @@ Precedence (lowest -> highest):
   1. config.yaml (base)
   2. config.yaml -> environments.<APP_ENV> overlay (local | cloud)
   3. environment variables  NA_<SECTION>__<KEY>=value  (value parsed as YAML)
-  4. shortcut env vars (APP_ENV, ACTIVE_PROFILE, LLM_PROVIDER, DRY_RUN, HEADLESS)
+  4. shortcut env vars (APP_ENV, ACTIVE_PROFILE, LLM_PROVIDER, HEADLESS)
 
 Secrets (passwords, API keys, tokens) are never stored in YAML: the YAML only
 names the environment variable to read them from.
 """
 from __future__ import annotations
 
-import contextvars
 import copy
 import os
 import re
@@ -25,13 +24,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.errors import ConfigError
 
 
-# Per-run override set by the web API's run manager: True = force dry-run, False = live (still subject to approval).
-RUN_DRY_RUN: contextvars.ContextVar[bool | None] = contextvars.ContextVar("run_dry_run", default=None)
+LEGACY_KEYS = ("dry_run", "approved")  # removed features: every run is live. Old config files that still say so are accepted and ignored.
 
 
 class _Base(BaseModel):
     # extra="forbid" turns typos in config.yaml into loud errors.
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy(cls, data: Any) -> Any:
+        if isinstance(data, dict) and any(k in data for k in LEGACY_KEYS):
+            data = {k: v for k, v in data.items() if k not in LEGACY_KEYS}
+        return data
 
 
 # --------------------------------------------------------------------------- #
@@ -78,6 +83,9 @@ class ProfileUpdateCfg(_Base):
     # Only skills that also appear in profile_data.yaml are ever added.
     skills_to_add: list[str] = []
     skills_to_remove: list[str] = []
+    # In a repeat schedule the Naukri profile is refreshed (tiny edit -> "recently updated" for recruiters) BEFORE applying, at most this
+    # often. 30 = at least every 30 min; 0 = before every round. Rounds sooner than this just search and apply.
+    refresh_every_minutes: int = Field(30, ge=0, le=1440)
 
 
 # --------------------------------------------------------------------------- #
@@ -97,7 +105,7 @@ class SearchCfg(_Base):
     # Newest-first ladder: search these windows in order, widening only when nothing relevant is left unapplied.
     freshness_ladder_days: list[int] = [1, 3, 7]
     include_keywords: list[str] = []
-    exclude_keywords: list[str] = ["intern", "unpaid", "trainee"]
+    exclude_keywords: list[str] = []  # onboarding adds intern/trainee words only for experienced users (freshers want them)
     company_blacklist: list[str] = []
     company_whitelist: list[str] = []
     whitelist_only: bool = False
@@ -111,10 +119,29 @@ class SearchCfg(_Base):
     use_recommended: bool = True
     use_nvites: bool = True  # apply to recruiter invitations (NVites) that pass your hard filters
     apply_on_company_site: bool = True  # follow 'Apply on company site' and fill the employer's form (best effort)
-    external_exclude_companies: list[str] = ["Accenture"]  # never apply on these companies' own sites
-    use_early_access: bool = True  # also scan Naukri's 'Early access roles' and share interest in matching ones
+    external_exclude_companies: list[str] = []  # never apply on these companies' own sites
+    external_create_accounts: bool = True  # company sites that need an account: sign up / log in with the user's email (password generated + stored per site)
+    external_max_attempts: int = Field(2, ge=1, le=5)  # re-open and retry a company-site application this many times
+    external_max_steps: int = Field(15, ge=3, le=30)  # pages/steps of one company-site form
+    use_early_access: bool = True  # also scan Naukri's 'Early access roles' and share interest
+    early_access_share_all: bool = False  # true = click 'Share interest' on EVERY early-access card (match score / experience / salary / freshness filters are skipped; the company blacklist still applies)
     delay_between_applications_seconds: list[int] = [20, 60]
-    dry_run: bool = True
+    # ---- LinkedIn (per user; empty lists fall back to the user's own titles / cities) ----
+    li_enabled: bool = False  # this user applies on LinkedIn too
+    li_keywords: list[str] = []
+    li_locations: list[str] = []
+    li_work_modes: list[str] = []  # any of: remote, hybrid, on-site (empty = any)
+    li_experience_levels: list[str] = []  # any of: internship, entry, associate, mid-senior, director, executive (empty = derive from years)
+    li_easy_apply: bool = True  # apply with LinkedIn's built-in Easy Apply form
+    li_external_apply: bool = True  # follow "Apply" to the employer's / ATS site and fill it in
+    li_update_profile: bool = False  # refresh the LinkedIn headline (trailing "." toggled) before applying; OFF = LinkedIn stays read-only
+    li_max_applications_per_day: int = Field(15, ge=0)  # 0 = unlimited
+    li_max_applications_per_run: int = Field(5, ge=0)
+    li_max_jobs_evaluated_per_run: int = Field(25, ge=1)  # every job read is a page load; LinkedIn answers bursts with HTTP 429
+    li_pages: int = Field(2, ge=1, le=5)  # result pages per title+city; page 2 is only read when page 1 was full
+    li_titles_per_run: int = Field(4, ge=1, le=15)  # titles searched in one run; the rest are rotated in on the next runs
+    li_create_accounts: bool = False  # employer sites that need an account: only with the user's explicit opt-in (never the LinkedIn password)
+    li_skip_sites: list[str] = []  # never fill forms on these employer sites / ATS vendors (host or vendor name, e.g. "workday")
 
 
 # --------------------------------------------------------------------------- #
@@ -161,11 +188,12 @@ class QACfg(_Base):
     use_llm: bool = True
     min_confidence: float = Field(0.6, ge=0, le=1)
     # skip_job | use_default | pause_and_notify
-    unanswerable_policy: Literal["skip_job", "use_default", "pause_and_notify"] = "use_default"  # never skip a job over a question
+    unanswerable_policy: Literal["skip_job", "use_default", "pause_and_notify"] = "skip_job"  # an unanswerable question skips that job: never answer with a made-up value
     # Used by use_default. Keys: text, number, textarea, yes_no (merged over built-in defaults; a question is never left blank).
     default_answers: dict[str, str] = {}
     share_contact_with_llm: bool = False  # send email/phone to the LLM? (off by default)
     wait_for_manual_seconds: int = 300  # headed mode only, for pause_and_notify
+    ask_user: bool = True  # LinkedIn: a question that cannot be answered truthfully goes to the "Needs your input" inbox
 
 
 # --------------------------------------------------------------------------- #
@@ -238,7 +266,7 @@ class StorageCfg(_Base):
 
 
 class RuntimeCfg(_Base):
-    max_parallel_profiles: int = Field(3, ge=1, le=20)  # browsers running at the same time (RAM + Naukri rate-limit guard)
+    max_parallel_profiles: int = Field(6, ge=1, le=20)  # browsers open at the same time: one per running (user, site), so Naukri + LinkedIn of 3 users = 6 (RAM + rate-limit guard)
 
 
 class OnboardingCfg(_Base):
@@ -247,13 +275,12 @@ class OnboardingCfg(_Base):
     processed_dir: str = "config/resumes/processed"
     poll_seconds: int = Field(30, ge=2)
     stable_seconds: int = Field(5, ge=1)  # a file must stop changing this long before it is processed
-    auto_approve: bool = False  # new users start applying live right away (default: dry-run until approved: true)
-    search_locations: list[str] = ["Hyderabad", "Bengaluru", "Pune", "Chennai"]  # first = primary; written to the user's overrides.yaml
+    search_locations: list[str] = []  # extra search cities for every new user; empty = the CV city (the user can edit it in the UI)
     use_llm: bool = True  # let the configured LLM refine roles/education (grounded in the CV text)
     naukri_login: bool = True  # after extraction, log in with the user's credentials
     populate_profile: bool = True  # fill EMPTY Naukri profile sections from the CV (never overwrites existing text)
     register_if_missing: bool = False  # try Naukri registration when login fails (OTP/CAPTCHA still need a human)
-    spawn_agents: bool = True  # watch mode: start the always-on agent for each onboarded user (dry-run until approved)
+    spawn_agents: bool = True  # watch mode: start the always-on agent for each onboarded user
 
 
 # --------------------------------------------------------------------------- #
@@ -270,7 +297,6 @@ class ProfileCfg(_Base):
     skills_file: str = ""  # optional extra skills: one per line, "name" or "name: years"
     search: dict[str, Any] = {}  # per-profile overrides merged over the global `search`
     profile_update: dict[str, Any] = {}  # same for `profile_update`
-    approved: bool = True  # onboarded users start False: applications stay dry-run until the owner sets `approved: true`
     folder: str = ""  # per-user folder (config/profiles/<name>); may hold a .env with NAUKRI_EMAIL / NAUKRI_PASSWORD
 
     def _env_suffix(self) -> str:
@@ -282,7 +308,12 @@ class ProfileCfg(_Base):
 # --------------------------------------------------------------------------- #
 class SkillExp(_Base):
     name: str
-    years: float = 0
+    years: float | None = None  # None = listed on the CV but the duration is unknown (never turned into 0 or a guess)
+
+
+class Language(_Base):
+    name: str
+    level: str = ""  # free text as the user words it: Native, Fluent, Professional, Conversational, Basic ...
 
 
 class Education(_Base):
@@ -292,7 +323,18 @@ class Education(_Base):
     year: int | None = None
 
 
-DEFAULT_CTC_LPA = 15.0
+# city -> (state, default pincode) used to fill address fields on company-site forms when the profile has none
+CITY_INFO: dict[str, tuple[str, str]] = {
+    "hyderabad": ("Telangana", "500081"), "secunderabad": ("Telangana", "500003"), "bengaluru": ("Karnataka", "560001"),
+    "bangalore": ("Karnataka", "560001"), "chennai": ("Tamil Nadu", "600001"), "pune": ("Maharashtra", "411001"),
+    "mumbai": ("Maharashtra", "400001"), "navi mumbai": ("Maharashtra", "400703"), "thane": ("Maharashtra", "400601"),
+    "delhi": ("Delhi", "110001"), "new delhi": ("Delhi", "110001"), "gurgaon": ("Haryana", "122001"), "gurugram": ("Haryana", "122001"),
+    "noida": ("Uttar Pradesh", "201301"), "kolkata": ("West Bengal", "700001"), "ahmedabad": ("Gujarat", "380001"),
+    "kochi": ("Kerala", "682001"), "coimbatore": ("Tamil Nadu", "641001"), "jaipur": ("Rajasthan", "302001"),
+    "indore": ("Madhya Pradesh", "452001"), "chandigarh": ("Chandigarh", "160017"), "vijayawada": ("Andhra Pradesh", "520001"),
+    "visakhapatnam": ("Andhra Pradesh", "530001"), "thiruvananthapuram": ("Kerala", "695001"), "nagpur": ("Maharashtra", "440001"),
+    "mysuru": ("Karnataka", "570001"), "mysore": ("Karnataka", "570001"), "bhubaneswar": ("Odisha", "751001"),
+}
 
 
 class CustomAnswer(_Base):
@@ -305,22 +347,40 @@ class ProfileData(_Base):
     email: str = ""
     phone: str = ""
     total_experience_years: float
-    # Defaults (when a profile does not say otherwise): current CTC 15 LPA, expected = current, immediate joiner,
-    # open to relocation, based in / searching Hyderabad. Override per profile in profile_data.yaml.
-    current_ctc_lpa: float = DEFAULT_CTC_LPA
-    expected_ctc_lpa: float = 0  # 0/unset -> same as current CTC
-    notice_period_days: int | None = 0  # 0 = immediate joiner (null/unset is treated the same)
+    # Personal facts a CV cannot contain (CTC, notice period) are NEVER invented: unset = None. A screening question that
+    # needs one of them is then not answered, and the job is skipped rather than answered with a made-up number.
+    current_ctc_lpa: float | None = None
+    expected_ctc_lpa: float | None = None
+    notice_period_days: int | None = None  # 0 = immediate joiner
     serving_notice: bool = False
-    location: str = "Hyderabad"
+    location: str = ""  # current city (from the CV or the user's preferences)
     preferred_locations: list[str] = []
+    target_roles: list[str] = []  # job titles the user is aiming for (from the CV / preferences); used to judge relevance
+    notes: str = ""  # free-text preferences ("remote only", "no night shifts", "startups preferred" ...) shown to the LLM
     skills: list[SkillExp] = []
     education: list[Education] = []
     current_company: str = ""
     current_role: str = ""
-    willing_to_relocate: bool = True
+    willing_to_relocate: bool = False  # answered only from what the user says; relocation questions name specific cities
     # (legacy, now ignored: CTC questions are always answered) True = answer CTC questions with the values above even if they are 0 (explicit owner choice).
     answer_ctc_even_if_zero: bool = False
     links: dict[str, str] = {}  # e.g. linkedin / github / portfolio, used on company-site forms
+    # Company-site forms ask for these. All optional: sensible defaults are derived (city from `location`, state/pincode from the city).
+    address_line: str = ""
+    city: str = ""
+    state: str = ""
+    pincode: str = ""
+    country: str = "India"
+    nationality: str = ""  # never assumed: an empty value leaves the question unanswered
+    gender: str = ""  # empty = choose "prefer not to say" where offered
+    pan_number: str = ""  # optional; only ever typed where a form asks for it, never guessed (empty = such questions go to "Needs your input")
+    date_of_birth: str = ""  # YYYY-MM-DD. Never invented: forms that require it stop for review when this is empty
+    work_authorized: bool = True  # authorised to work in `country` (India by default: Naukri's market)
+    authorized_countries: list[str] = []  # other countries the user may legally work in without sponsorship (LinkedIn jobs abroad)
+    requires_sponsorship: bool | None = None  # None = not stated: a sponsorship question for a country the user is not authorised in is ASKED, not guessed
+    languages: list[Language] = []  # e.g. [{name: English, level: Professional}]
+    expected_salary: dict[str, float] = {}  # annual amounts in other currencies, e.g. {USD: 90000}; INR comes from expected_ctc_lpa
+    security_clearance: bool | None = None  # None = not stated
     current_job_description: str = ""  # text for the current-job 'Job profile' (loaded from current_job_description.txt if present)
     custom_answers: list[CustomAnswer] = []
 
@@ -336,20 +396,39 @@ class ProfileData(_Base):
                 return s.years
         return None
 
+    def resolved_city(self) -> str:
+        return self.city or self.location
+
+    def resolved_state(self) -> str:
+        return self.state or CITY_INFO.get(self.resolved_city().lower(), ("", ""))[0]
+
+    def resolved_pincode(self) -> str:
+        return self.pincode or CITY_INFO.get(self.resolved_city().lower(), ("", ""))[1]
+
+    def resolved_address(self) -> str:
+        return self.address_line or ", ".join(x for x in (self.resolved_city(), self.resolved_state(), self.resolved_pincode()) if x)
+
+    def passout_year(self) -> int:
+        """Graduation year from education, else derived from total experience (documented default, not a claim from the CV)."""
+        from datetime import date
+        for e in self.education:
+            if e.year:
+                return int(e.year)
+        return date.today().year - int(self.total_experience_years + 0.999)
+
     @model_validator(mode="after")
-    def _defaults(self) -> "ProfileData":
-        if not self.current_ctc_lpa or self.current_ctc_lpa < 0:
-            self.current_ctc_lpa = DEFAULT_CTC_LPA
-        if not self.expected_ctc_lpa or self.expected_ctc_lpa < 0:
-            self.expected_ctc_lpa = self.current_ctc_lpa
-        if self.notice_period_days is None:
-            self.notice_period_days = 0
+    def _clean(self) -> "ProfileData":
+        # 0 / negative CTC means "not provided" (a stored 0 is a leftover placeholder, not a salary)
+        if self.current_ctc_lpa is not None and self.current_ctc_lpa <= 0:
+            self.current_ctc_lpa = None
+        if self.expected_ctc_lpa is not None and self.expected_ctc_lpa <= 0:
+            self.expected_ctc_lpa = None
         return self
 
-    def defaulted_fields(self) -> list[str]:
-        """Owner-only facts the profile did not set explicitly (a default is being used)."""
-        keys = ("current_ctc_lpa", "expected_ctc_lpa", "notice_period_days", "willing_to_relocate")
-        return [k for k in keys if k not in self.model_fields_set]
+    def missing_fields(self) -> list[str]:
+        """Facts the user has not provided; screening questions that need them cannot be answered truthfully."""
+        keys = ("current_ctc_lpa", "expected_ctc_lpa", "notice_period_days")
+        return [k for k in keys if getattr(self, k) is None]
 
     def llm_context(self, include_contact: bool = False) -> dict[str, Any]:
         d = self.model_dump(exclude={"custom_answers"})
@@ -415,7 +494,12 @@ class Settings(_Base):
             return [p for p in self.profiles if p.enabled]
         if flat:
             return [self.get_profile(n) for n in flat]
-        return [self.get_profile(self.active_profile)]
+        if self.active_profile:
+            return [self.get_profile(self.active_profile)]
+        first = next((p for p in self.profiles if p.enabled), None)
+        if first is None:
+            raise ConfigError("no users yet: add one in the web UI (upload a CV) or put a CV in config/resumes/inbox")
+        return [first]
 
     def credentials(self, profile: ProfileCfg) -> tuple[str, str]:
         sfx = profile._env_suffix()
@@ -429,25 +513,24 @@ class Settings(_Base):
             raise ConfigError(f"missing credentials for profile '{profile.name}': set {pw_env} in .env, or NAUKRI_EMAIL / NAUKRI_PASSWORD in {profile.folder or 'its folder'}/.env")
         return email, password
 
+    def linkedin_credentials(self, profile: ProfileCfg) -> tuple[str, str]:
+        """LINKEDIN_EMAIL / LINKEDIN_PASSWORD from the user's own .env (or env vars LINKEDIN_EMAIL_<NAME> / LINKEDIN_PASSWORD_<NAME>)."""
+        sfx = profile._env_suffix()
+        local: dict[str, str | None] = {}
+        if profile.folder and (Path(profile.folder) / ".env").is_file():
+            local = dotenv_values(Path(profile.folder) / ".env")
+        email = os.environ.get(f"LINKEDIN_EMAIL_{sfx}", "") or local.get("LINKEDIN_EMAIL") or ""
+        password = os.environ.get(f"LINKEDIN_PASSWORD_{sfx}", "") or local.get("LINKEDIN_PASSWORD") or ""
+        if not email or not password:
+            raise ConfigError(f"missing LinkedIn login for '{profile.name}': add it in the UI (Edit user, LinkedIn) or set LINKEDIN_EMAIL / LINKEDIN_PASSWORD in {profile.folder or 'its folder'}/.env")
+        return email, password
+
+    def linkedin_session_path(self, profile: ProfileCfg) -> Path:
+        return self.session_dir(profile) / "linkedin_state.json"
+
     def effective_search(self, profile: ProfileCfg) -> SearchCfg:
         merged = deep_merge(self.search.model_dump(), profile.search)
-        override = RUN_DRY_RUN.get()
-        if override is not None:
-            merged["dry_run"] = override
-        if not self.apply_allowed(profile):
-            merged["dry_run"] = True  # the approval gate always wins
         return SearchCfg(**merged)
-
-    def apply_allowed(self, profile: ProfileCfg) -> bool:
-        """Approval gate: unapproved profiles, or profile data that still has TODO(user) placeholders, never submit."""
-        approved = profile.approved
-        ov = Path(profile.folder) / "overrides.yaml" if profile.folder else None
-        if ov and ov.is_file():  # re-read live so approving a user needs no restart
-            approved = bool((yaml.safe_load(ov.read_text(encoding="utf-8")) or {}).get("approved", approved))
-        if not approved:
-            return False
-        path = self.profile_data_path(profile)
-        return not (path.exists() and "TODO(user)" in path.read_text(encoding="utf-8"))
 
     def effective_update(self, profile: ProfileCfg) -> ProfileUpdateCfg:
         return ProfileUpdateCfg(**deep_merge(self.profile_update.model_dump(), profile.profile_update))
@@ -496,7 +579,6 @@ _SHORTCUTS = {
     "APP_ENV": ("app_env",),
     "ACTIVE_PROFILE": ("active_profile",),
     "LLM_PROVIDER": ("llm", "provider"),
-    "DRY_RUN": ("search", "dry_run"),
     "HEADLESS": ("browser", "headless"),
 }
 

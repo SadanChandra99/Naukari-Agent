@@ -34,9 +34,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--profile", action="append", help="profile name(s); repeatable or comma-separated; 'all' = every enabled")
     p.add_argument("--once", choices=["update", "search", "apply", "cycle", "all"], help="run one pass and exit")
     p.add_argument("--force", action="store_true", help="with --once: ignore active hours / daily run cap")
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", dest="dry_run", action="store_true", default=None, help="never submit applications")
-    mode.add_argument("--live", dest="dry_run", action="store_false", help="really apply (overrides config dry_run)")
     p.add_argument("--headed", action="store_true", help="show the browser (local only)")
     p.add_argument("--check", action="store_true", help="validate configuration and exit")
     p.add_argument("--llm-test", action="store_true", help="send a test question to the configured LLM chain and exit")
@@ -45,10 +42,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def apply_cli_overrides(s: Settings, args: argparse.Namespace) -> None:
-    if args.dry_run is not None:
-        s.search.dry_run = args.dry_run
-        for prof in s.profiles:
-            prof.search.pop("dry_run", None)  # CLI beats per-profile config
     if args.headed:
         if s.app_env == "cloud":
             raise ConfigError("--headed is not allowed with APP_ENV=cloud")
@@ -67,18 +60,16 @@ async def run(args: argparse.Namespace) -> int:
             pass
     log.info("starting naukri-agent %s", __version__, extra={"ctx": {
         "env": settings.app_env, "profiles": [p.name for p in profiles], "headless": settings.browser.headless,
-        "llm": settings.llm.provider, "dry_run": settings.search.dry_run}})
+        "llm": settings.llm.provider}})
 
     if args.check:
         for p in profiles:
             data = settings.load_profile_data(p)
             settings.credentials(p)
             print(f"OK profile '{p.name}': {data.name}, {data.total_experience_years} yrs, {len(data.skills)} skills")
-            if dflt := data.defaulted_fields():
-                print(f"   NOTE '{p.name}': using defaults for {', '.join(dflt)} (CTC {data.current_ctc_lpa}/{data.expected_ctc_lpa} LPA, "
-                      f"notice {data.notice_period_days}d, relocate {data.willing_to_relocate}). Change: python scripts/set_answers.py {p.name}")
-            if not settings.apply_allowed(p):
-                print(f"   NOTE '{p.name}': dry-run only (not approved, or TODO(user) left in profile_data.yaml)")
+            if miss := data.missing_fields():
+                print(f"   NOTE '{p.name}': not provided: {', '.join(miss)}. Screening questions that need them cannot be answered, "
+                      f"so those jobs are skipped. Set them in the UI (Edit user) or: python scripts/set_answers.py {p.name}")
         from app.context import load_context
         ctx = load_context(settings.context_file, settings.context_max_chars)
         print(f"OK context: {ctx.path or 'none'} ({len(ctx.full_text)} chars, LLM brief {len(ctx.llm_brief)} chars)")

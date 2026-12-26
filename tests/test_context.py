@@ -16,8 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_repo_context_file_has_a_compact_llm_brief():
     ctx = load_context(ROOT / "CONTEXT.md")
     assert ctx and "<!--" not in ctx.llm_brief and 0 < len(ctx.llm_brief) <= 2500
-    for must in ("product-based", "Infosys", "no daily cap", "truth", "I'll do it later") if False else ("product-based", "Infosys", "no daily cap", "NEVER"):
-        assert must.lower() in ctx.llm_brief.lower() or must.lower() in ctx.full_text.lower(), must
+    brief = " ".join(ctx.llm_brief.lower().split())
+    for must in ("any profession", "never", "candidate data", "not answerable"):
+        assert must in brief, must
+    for owner_specific in ("java", "hyderabad", "infosys", "product-based", "lpa", "spring"):  # the brief is shared by EVERY user
+        assert owner_specific not in brief, owner_specific
     assert "password" not in ctx.full_text.lower().replace("passwords", "")  # no secrets in the context file
 
 
