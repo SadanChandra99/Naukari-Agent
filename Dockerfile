@@ -7,7 +7,7 @@ COPY frontend ./
 RUN npm run build
 
 # ---- stage 2: backend (serves the API and the built UI on one port) ----
-FROM python:3.11-slim-bookworm
+FROM python:3.12-slim-bookworm
 
 ENV WEB_HOST=0.0.0.0 \
     WEB_PORT=8000 \
@@ -16,7 +16,14 @@ ENV WEB_HOST=0.0.0.0 \
     PIP_NO_CACHE_DIR=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     APP_ENV=cloud \
-    CONTAINER=1
+    CONTAINER=1 \
+    VNC=1 \
+    DISPLAY=:99 \
+    NA_BROWSER__HEADLESS=false \
+    NA_LLM__PROVIDER=ollama \
+    NA_LLM__OLLAMA__BASE_URL=http://host.docker.internal:11434 \
+    NA_STORAGE__DATA_DIR=/data \
+    CONFIG_FILE=/app/config/config.yaml
 
 WORKDIR /app
 COPY requirements.txt .
@@ -31,15 +38,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc nov
 COPY app ./app
 COPY --from=ui /ui/dist ./frontend/dist
 COPY CONTEXT.md ./CONTEXT.md
-COPY config/config.example.yaml ./config/config.example.yaml
-COPY config/profiles ./config/profiles
+# Defaults only (no personal data): copied into the config volume on first start by the entrypoint
+COPY config/config.example.yaml ./defaults/config/config.example.yaml
+COPY config/profiles/_template ./defaults/config/profiles/_template
 COPY scripts/entrypoint.sh /entrypoint.sh
 COPY scripts/run_all.py ./scripts/run_all.py
 
 # Run as non-root. Persistent state (DB, cookies, logs) lives in /data -> mount a volume there.
-RUN chmod +x /entrypoint.sh && useradd -m agent && mkdir -p /data /app/config/resumes && chown -R agent /data /app /ms-playwright
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh && useradd -m agent && mkdir -p /data /app/config/resumes && chown -R agent /data /app /ms-playwright
 USER agent
-VOLUME ["/data"]
+VOLUME ["/data", "/app/config"]
 EXPOSE 8000 6080
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \

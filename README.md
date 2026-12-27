@@ -15,6 +15,16 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 
 ---
 
+
+## Quick start (any machine)
+
+**Docker or Podman (Windows, macOS, Linux)** - nothing else to install:
+```
+docker compose up -d
+```
+then open http://localhost:8742 (the access token is in `docker compose logs agent`). Ollama on your PC is detected automatically.
+**Windows without Docker:** double-click `start.bat`. **macOS/Linux:** `./start.sh`. Details, Ollama and troubleshooting: [docs/DOCKER.md](docs/DOCKER.md).
+
 ## Quick start (web UI) - two commands
 
 ```bash

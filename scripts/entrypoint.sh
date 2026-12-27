@@ -9,6 +9,31 @@ set -e
 
 decode() { printf '%s' "$1" | base64 -d; }
 
+# ---- first start: everything the app needs is created here, so `docker run` / `docker compose up` works with ZERO setup -------------------
+mkdir -p /app/config/profiles /app/config/resumes/inbox /data
+# default config + the user template are copied into the (empty) config volume; an existing config is never overwritten
+if [ -d /app/defaults/config ]; then
+  [ -f /app/config/config.yaml ] || { cp /app/defaults/config/config.example.yaml /app/config/config.yaml; echo "created /app/config/config.yaml"; }
+  [ -d /app/config/profiles/_template ] || cp -r /app/defaults/config/profiles/_template /app/config/profiles/_template 2>/dev/null || true
+  [ -f /app/config/config.example.yaml ] || cp /app/defaults/config/config.example.yaml /app/config/config.example.yaml 2>/dev/null || true
+fi
+# the access token for the web UI: yours (API_TOKEN) or one generated once and kept in the data volume
+if [ -z "${API_TOKEN:-}" ]; then
+  if [ ! -s /data/api_token ]; then
+    python -c 'import secrets; print(secrets.token_urlsafe(24))' > /data/api_token
+    chmod 600 /data/api_token 2>/dev/null || true
+  fi
+  API_TOKEN=$(cat /data/api_token); export API_TOKEN
+fi
+echo
+echo "================================================================"
+echo "  Naukri Agent is starting"
+echo "  Open:          http://localhost:${DASHBOARD_HOST_PORT:-8742}"
+echo "  Access token:  $API_TOKEN"
+if [ "${VNC:-0}" = "1" ]; then echo "  Live browser:  http://localhost:${VNC_HOST_PORT:-6080}/vnc.html?autoconnect=1&resize=scale"; fi
+echo "================================================================"
+echo
+
 if [ -n "${CONFIG_YAML_B64:-}" ]; then
   mkdir -p /app/config
   decode "$CONFIG_YAML_B64" > /app/config/config.yaml

@@ -1,14 +1,24 @@
 .git
+.github
 .venv
 .env
+.env.*
+!.env.example
 data
 tests
 deploy
+docs
 **/__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+# personal data / secrets never go into an image
 config/config.yaml
+config/config.yaml.bak*
 config/resumes/*
-.github
-
+config/profiles/*
+!config/profiles/_template
 frontend/node_modules
 frontend/dist
 frontend/.env.local
+.backend-port

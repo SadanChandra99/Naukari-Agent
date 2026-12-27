@@ -52,6 +52,10 @@ def build_app():
     setup_logging(settings.storage)
     bus = EventBus()
     logging.getLogger().addHandler(EventLogHandler(bus))
+    if settings.llm.provider == "ollama" or "ollama" in settings.llm.fallback_chain:  # find Ollama (host / container / compose service) and a usable model
+        from app.ai.ollama_manager import choose_model, resolve_ollama_url
+        settings.llm.ollama.base_url = resolve_ollama_url(settings.llm.ollama.base_url)
+        settings.llm.ollama.model = choose_model(settings.llm.ollama.base_url, settings.llm.ollama.model)
     llm = build_provider(settings.llm)
     repo = Repository(settings.storage.db_path, settings.schedule.timezone)
     notifier = Notifier(settings.notify)
@@ -79,6 +83,9 @@ def build_app():
 
 def main() -> int:
     import uvicorn
+
+    if sys.platform == "win32":  # Playwright starts the browser as a subprocess: that needs the Proactor loop (the selector loop cannot)
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
     host, port = os.environ.get("WEB_HOST", "127.0.0.1"), int(os.environ.get("WEB_PORT", "8742"))
     token = ensure_api_token()
