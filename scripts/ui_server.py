@@ -274,6 +274,7 @@ def main() -> int:
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--container-browser", action="store_true", help="keep the agent's Chromium inside the container (watch it over VNC at :6080) instead of on this computer")
     ap.add_argument("--browser-port", type=int, default=9323)
+    ap.add_argument("--image", default="", help="container image to run, e.g. ghcr.io/sadanchandra99/naukari-agent:feature-x (a branch build); default: latest")
     a = ap.parse_args()
     os.chdir(ROOT)
 
@@ -284,6 +285,8 @@ def main() -> int:
     if state == "missing":
         die("the web UI is missing.", "re-download the project (frontend/dist is part of it)")
 
+    if a.image:
+        os.environ["AGENT_IMAGE"] = a.image  # docker-compose.yml: image: ${AGENT_IMAGE:-...:latest}
     token = ensure_token() if a.container else find_token(a.token)
     worker: subprocess.Popen | None = None
     if a.container:

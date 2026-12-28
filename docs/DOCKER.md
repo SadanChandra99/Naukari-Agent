@@ -60,6 +60,8 @@ the container connects to it (`host.docker.internal:9323`), so every window the 
 normal Chromium window here. The resume and other files the agent uploads are sent to that browser automatically. Chromium (~150 MB) is
 downloaded once. The Dashboard's setup check shows **Browser on your computer: OK**. To keep the browser inside the container instead (headless
 servers), pass `--container-browser` and watch it at http://localhost:6080/vnc.html?autoconnect=1&resize=scale.
+To run the build of a **specific branch**: every branch is published as `ghcr.io/sadanchandra99/naukari-agent:<branch-name>` (slashes become `-`),
+so `./start-container.sh --image ghcr.io/sadanchandra99/naukari-agent:feature-docker-windows` (or `AGENT_IMAGE=... docker compose up -d`) runs it.
 Stop the backend with `docker compose down` (your users and data stay in the volumes).
 
 ## 2. Windows without Docker (one click)

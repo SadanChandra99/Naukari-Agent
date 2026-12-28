@@ -1,11 +1,16 @@
 # Builds the all-in-one image (backend + web UI + Chromium + live-view) for amd64 AND arm64 and publishes it to GitHub Container Registry:
-#   ghcr.io/<owner>/<repo>:latest  (main)   and  :vX.Y.Z  (tags).   Users then only need:  docker compose up -d
+#   ghcr.io/<owner>/<repo>:latest (default branch), :<branch-name> (EVERY branch, e.g. :feature-x), :X.Y.Z (v* tags), :sha-<commit>.
+# Users then only need:  docker compose up -d      (a specific branch:  AGENT_IMAGE=ghcr.io/<owner>/<repo>:<branch-name> docker compose up -d)
 name: docker-publish
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["v*"]
   workflow_dispatch:
+
+concurrency:                      # a newer push to the same branch replaces the build that is still running
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -29,6 +34,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
             type=semver,pattern={{version}}
             type=sha
       - uses: docker/build-push-action@v6

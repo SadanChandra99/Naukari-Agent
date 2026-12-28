@@ -124,3 +124,14 @@ def test_browser_server_uses_the_exact_playwright_version_the_container_installs
     src = (ROOT / "scripts" / "ui_server.py").read_text()
     assert "--container-browser" in src and "host.docker.internal" in src and "BROWSER_WORKER_TOKEN" in src
     assert "NA_BROWSER__REMOTE_URL" in (ROOT / "docker-compose.yml").read_text()
+
+
+def test_every_branch_is_published_and_can_be_run() -> None:
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "docker-publish.yml").read_text())
+    trig = wf.get(True) or wf["on"]  # YAML parses a bare `on` as True
+    assert trig["push"]["branches"] == ["**"] and "v*" in trig["push"]["tags"]
+    meta = next(s for s in wf["jobs"]["image"]["steps"] if s.get("id") == "meta")["with"]["tags"]
+    assert "type=ref,event=branch" in meta and "latest" in meta and "is_default_branch" in meta  # latest stays the default branch only
+    assert "--image" in (ROOT / "scripts" / "ui_server.py").read_text() and "AGENT_IMAGE" in (ROOT / "docker-compose.yml").read_text()
