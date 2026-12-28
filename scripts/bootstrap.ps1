@@ -1,7 +1,7 @@
-# Naukri Agent - one-click start for Windows. Needs NOTHING pre-installed (no Python, no Node, no admin rights).
+# Naukri Agent - one-click start for Windows.  Modes: app (default), ui (UI only), container (backend container + UI on this PC). Needs NOTHING pre-installed (no Python, no Node, no admin rights).
 # Downloads a private copy of Python 3.12 (via the small `uv` tool) into .runtime\, builds .venv, then runs scripts\launch.py
 # (packages, Chromium, access token, free port, opens your browser). Run it by double-clicking start.bat.
-param([Parameter(ValueFromRemainingArguments = $true)] $Rest)
+param([ValidateSet('app', 'ui', 'container')] [string] $Mode = 'app', [Parameter(ValueFromRemainingArguments = $true)] $Rest)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is ~50x faster without the progress bar
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }   # TLS 1.2 for old Windows PowerShell
@@ -44,6 +44,15 @@ if (-not (Test-Path $Uv)) {
         Copy-Item $found.FullName $Uv -Force
     } catch { Fail "could not download the Python installer tool ($($_.Exception.Message)). URL: $url" }
     finally { Remove-Item -Force -ErrorAction SilentlyContinue $zip; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp }
+}
+
+# ---- UI-only modes (start-ui.bat / start-container.bat): no virtual environment or packages needed (standard library only) ----
+if ($Mode -ne 'app') {
+    $env:PYTHONUTF8 = '1'
+    $env:NAUKRI_UV = $Uv
+    $flag = @(); if ($Mode -eq 'container') { $flag = @('--container') }
+    & $Uv run --no-project --python 3.12 (Join-Path $Root 'scripts\ui_server.py') @flag @Rest
+    exit $LASTEXITCODE
 }
 
 # ---- 2. private Python 3.12 + virtual environment ---------------------------------------------------------------------

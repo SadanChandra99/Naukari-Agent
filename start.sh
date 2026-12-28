@@ -2,7 +2,12 @@
 # macOS / Linux: ./start.sh  (macOS: you can also double-click start.command).
 # Needs NOTHING pre-installed: downloads a private Python 3.12 (via the small `uv` tool) into .runtime/, builds .venv, then runs
 # scripts/launch.py (packages, Chromium, access token, free port, opens your browser). Later runs start in seconds.
+# Modes:  ./start.sh              everything on this computer (backend + UI)
+#         ./start.sh container    backend in a Docker/Podman container, UI on this computer (start-container.sh)
+#         ./start.sh ui           only the UI on this computer, for a backend that already runs (start-ui.sh)
 cd "$(dirname "$0")" || exit 1
+MODE=app
+case "${1:-}" in ui|container) MODE="$1"; shift ;; esac
 ROOT=$(pwd)
 RT="$ROOT/.runtime"
 mkdir -p "$RT"
@@ -40,6 +45,12 @@ if [ ! -x "$UV" ]; then
     rm -rf "$RT/uv-tmp" "$RT/uv.tgz"
     UV="$RT/uv/uv"
   fi
+fi
+
+# ---- UI-only modes: no virtual environment or packages needed (standard library only) ----
+if [ "$MODE" != app ]; then
+  FLAG=""; [ "$MODE" = container ] && FLAG="--container"
+  NAUKRI_UV="$UV" PYTHONUTF8=1 exec "$UV" run --no-project --python 3.12 "$ROOT/scripts/ui_server.py" $FLAG "$@"
 fi
 
 # ---- 2. private Python 3.12 + virtual environment ----

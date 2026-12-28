@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 from playwright.async_api import BrowserContext, Page, async_playwright
 
+from app.naukri.browser import launch_browser
+
 log = logging.getLogger(__name__)
 
 SENSITIVE = re.compile(r"pass(word|code)?|otp|one.?time|verification|\bpin\b|cvv|card|ssn|social security|aadhaar|aadhar|\bpan\b|passport|captcha|"
@@ -151,7 +153,7 @@ async def record(url: str, state_path: str | None, notify: Callable[[str], None]
             events.append(ev)
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=False, args=["--disable-blink-features=AutomationControlled"])
+        browser = await launch_browser(pw, headless=False, args=["--disable-blink-features=AutomationControlled"])
         ctx: BrowserContext = await browser.new_context(storage_state=state_path if state_path and Path(state_path).exists() else None, viewport=None)
         await ctx.expose_binding("__teachEvent", on_event)
         await ctx.add_init_script(RECORDER_JS)

@@ -37,9 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc nov
 COPY app ./app
 COPY --from=ui /ui/dist ./frontend/dist
 COPY CONTEXT.md ./CONTEXT.md
-# Defaults only (no personal data): copied into the config volume on first start by the entrypoint
-COPY config/config.example.yaml ./defaults/config/config.example.yaml
-COPY config/profiles/_template ./defaults/config/profiles/_template
+# No config files are baked in: the app starts empty; users and settings are created in the web UI (volumes /app/config and /data).
 COPY scripts/entrypoint.sh /entrypoint.sh
 COPY scripts/run_all.py ./scripts/run_all.py
 

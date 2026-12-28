@@ -24,6 +24,13 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 | **macOS** | Double-click **`start.command`** (first time: right-click, Open) or run `./start.sh` |
 | **Linux** | `./start.sh` |
 | **Any, with Docker or Podman** | `docker compose up -d`, then open http://localhost:8742 (token: `docker compose logs agent`) |
+| **Backend in a container, UI on your computer** | Double-click **`start-container.bat`** (Windows), **`start-container.command`** (macOS) or run `./start-container.sh` (needs Docker Desktop or Podman running) |
+
+**Container + local UI (`start-container.*`):** starts the backend in Docker/Podman, then serves the web UI on your own computer at
+http://localhost:5742 and opens it already signed in. No token to copy: the project's `.env` holds one `API_TOKEN`, the container is
+started with it, and the UI reads the same file. `start-ui.*` runs only the UI for a backend that is already running (`--backend URL`).
+The agent's **Chromium opens on your own desktop, exactly as when running natively** (CAPTCHA, Teach mode and Gmail sign-in work in that window):
+`start-container.*` also starts a small browser server on your computer and the container drives it. No VNC. (`--container-browser` keeps the browser inside the container, viewable at http://localhost:6080.)
 
 No Python, no Node.js, no admin rights and no `py` launcher are needed. The first start downloads a private Python 3.12 (into `.runtime/`),
 the packages and the Chromium browser (about 250 MB, a few minutes), then opens the app in your browser already signed in.

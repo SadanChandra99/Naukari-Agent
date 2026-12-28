@@ -100,7 +100,19 @@ def selfcheck(settings: Settings) -> list[dict[str, Any]]:
     cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or {"darwin": "~/Library/Caches/ms-playwright", "win32": "~/AppData/Local/ms-playwright"}
                  .get(sys.platform, "~/.cache/ms-playwright")).expanduser()
     chromium = bool(list(cache.glob("chromium*"))) if cache.exists() else False
-    checks.append({"name": "Chromium browser", "ok": chromium, "fix": "run: python -m playwright install chromium"})
+    if settings.browser.remote_url:  # the window opens on the user's own computer through the browser server started by start-container
+        import socket
+        from urllib.parse import urlsplit
+
+        u = urlsplit(settings.browser.remote_url)
+        try:
+            with socket.create_connection((u.hostname or "", u.port or 80), timeout=2):
+                reach = True
+        except OSError:
+            reach = False
+        checks.append({"name": "Browser on your computer", "ok": reach, "fix": "start it with start-container (it opens the Chromium window on your desktop), or run scripts/browser_worker.py"})
+    else:
+        checks.append({"name": "Chromium browser", "ok": chromium, "fix": "run: python -m playwright install chromium"})
     prov = settings.llm.provider
     if prov == "ollama" or "ollama" in settings.llm.fallback_chain:
         try:

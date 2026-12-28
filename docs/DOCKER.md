@@ -43,6 +43,25 @@ Use the UI to upload a CV / resume. To use a resume file you already have: `dock
 `docker compose cp my_cv.pdf agent:/app/config/resumes/`) and point the user's resume at `config/resumes/my_cv.pdf`.
 Back up: `docker run --rm -v naukri-agent_agent-data:/d -v "$PWD":/b alpine tar czf /b/agent-data.tgz -C /d .` (same for `agent-config`).
 
+## 1b. Backend in the container, UI on this computer (one click)
+Double-click **`start-container.bat`** / **`start-container.command`** or run **`./start-container.sh`**. It
+1. makes sure `.env` has an `API_TOKEN` (created once, never in any config or build),
+2. runs `docker compose up -d` (Podman: `podman compose`) with that token; if the image cannot be pulled it builds it from this folder,
+3. waits until the backend answers, then serves the pre-built UI from your own computer at http://localhost:5742 and opens the browser at
+   `http://localhost:5742/#token=...` (a #fragment is never sent over the network; the UI keeps the token and clears the address bar).
+
+The local UI forwards `/api/*` to the container (`http://127.0.0.1:8742`), so there is no CORS setup and no backend URL baked into the UI.
+Needs no Python or Node.js either (the script fetches its own Python). Options: `--backend URL`, `--port N`, `--no-browser`, `--token T`.
+`start-ui.bat` / `./start-ui.sh` start only the UI, for a backend you started yourself or on another machine (`--backend http://host:8742`);
+the token is then read from `.env`, `data/api_token`, or asked from the running container.
+**The agent's Chromium opens on your own desktop, as when running natively (no VNC).** `start-container.*` also starts a Playwright browser
+server on this computer (`scripts/browser_worker.py`, localhost only, protected by a random secret path stored as `BROWSER_WORKER_TOKEN` in `.env`);
+the container connects to it (`host.docker.internal:9323`), so every window the agent opens (applying, Teach mode, Connect Gmail, CAPTCHAs) is a
+normal Chromium window here. The resume and other files the agent uploads are sent to that browser automatically. Chromium (~150 MB) is
+downloaded once. The Dashboard's setup check shows **Browser on your computer: OK**. To keep the browser inside the container instead (headless
+servers), pass `--container-browser` and watch it at http://localhost:6080/vnc.html?autoconnect=1&resize=scale.
+Stop the backend with `docker compose down` (your users and data stay in the volumes).
+
 ## 2. Windows without Docker (one click)
 Double-click **`start.bat`**. You do **not** need Python, Node.js, the `py` launcher or admin rights: the script downloads the tiny `uv` tool,
 which fetches a private Python 3.12 into `.runtime\`, builds `.venv`, installs the packages and Chromium, starts the backend and opens

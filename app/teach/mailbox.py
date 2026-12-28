@@ -16,6 +16,8 @@ from urllib.parse import quote
 
 from playwright.async_api import Browser, async_playwright
 
+from app.naukri.browser import launch_browser
+
 log = logging.getLogger(__name__)
 INBOX = "https://mail.google.com/mail/u/0/"
 VERIFY_TEXT = re.compile(r"verify|confirm|activate|validate|complete (your )?(registration|sign.?up)|click (here|the link)", re.I)
@@ -34,7 +36,7 @@ def is_connected(folder: str | Path) -> bool:
 async def connect_gmail(folder: str | Path, notify) -> bool:
     """Visible window: wait (up to 10 min) until the user's inbox is showing, then save the session."""
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=False, args=["--disable-blink-features=AutomationControlled"])
+        browser = await launch_browser(pw, headless=False, args=["--disable-blink-features=AutomationControlled"])
         ctx = await browser.new_context(viewport=None)
         page = await ctx.new_page()
         await page.goto(INBOX)

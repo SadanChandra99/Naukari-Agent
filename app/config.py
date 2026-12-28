@@ -229,6 +229,7 @@ class QACfg(_Base):
 # Browser / safety / notify / api / storage
 # --------------------------------------------------------------------------- #
 class BrowserCfg(_Base):
+    remote_url: str = ""  # ws://host:port/<secret> of a Playwright browser server on the user's computer (the backend runs in a container but the window shows on the desktop)
     headless: bool = False
     slow_mo_ms: int = 0
     user_agent: str = ""
@@ -493,7 +494,7 @@ class Settings(_Base):
 
     @model_validator(mode="after")
     def _post(self) -> "Settings":
-        if self.app_env == "cloud" and os.environ.get("VNC") != "1":
+        if self.app_env == "cloud" and os.environ.get("VNC") != "1" and not self.browser.remote_url:
             self.browser.headless = True  # no display in the cloud (unless the container runs a virtual screen: VNC=1)
         if not self.schedule.timezone:
             self.schedule.timezone = detect_timezone()

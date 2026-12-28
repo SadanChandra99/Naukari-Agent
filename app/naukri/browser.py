@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 import os
 import random
@@ -29,6 +30,17 @@ window.chrome = window.chrome || {runtime: {}};
 """
 
 
+async def launch_browser(pw, *, headless: bool, args: list[str], slow_mo: int = 0, remote_url: str | None = None):  # noqa: ANN001, ANN201
+    """Start Chromium here, or - when `browser.remote_url` is set (NA_BROWSER__REMOTE_URL) - drive a Chromium window on the user's own
+    computer through a Playwright browser server (the backend can then run in a container and still show the real window on the desktop).
+    Files the agent uploads (the resume) are streamed to that computer by Playwright, so the container's paths work unchanged."""
+    url = os.environ.get("NA_BROWSER__REMOTE_URL", "") if remote_url is None else remote_url
+    if not url:
+        return await pw.chromium.launch(headless=headless, slow_mo=slow_mo, args=args)
+    opts = {"headless": headless, "slowMo": slow_mo, "args": [a for a in args if a != "--no-sandbox"]}  # a sandbox flag is only for containers
+    return await pw.chromium.connect(url, headers={"x-playwright-launch-options": json.dumps(opts)}, timeout=30000)
+
+
 class NaukriSession:
     """One browser + context per profile run; cookies persisted in data/sessions/<profile>/state.json."""
 
@@ -42,7 +54,7 @@ class NaukriSession:
         args = ["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"]
         if self.settings.app_env == "cloud" or os.environ.get("CONTAINER") == "1":
             args.append("--no-sandbox")
-        self.browser = await self._pw.chromium.launch(headless=self.cfg.headless, slow_mo=self.cfg.slow_mo_ms, args=args)
+        self.browser = await launch_browser(self._pw, headless=self.cfg.headless, slow_mo=self.cfg.slow_mo_ms, args=args, remote_url=self.cfg.remote_url)
         self.context = await self.browser.new_context(
             storage_state=str(self.state_path) if self.state_path.exists() else None,
             user_agent=self.cfg.user_agent or DEFAULT_UA,
