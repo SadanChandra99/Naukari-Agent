@@ -1,15 +1,13 @@
-# Lightweight alternative to an always-on server: run one pass on a cron schedule.
+# OPTIONAL, MANUAL ONLY. Runs one pass on GitHub's servers. It does nothing useful until you add the repository secrets below,
+# so it no longer runs on a schedule (a schedule without secrets just failed every time).
+# Prefer the normal way to run the agent (start.bat / start.command / start.sh / Docker): your users, logins and CV are
+# entered in the app and stay on your computer. This workflow is only for people who want a headless run in the cloud.
 # Setup: Settings -> Secrets and variables -> Actions. Add secrets:
-#   CONFIG_YAML            full contents of your config/config.yaml (no secrets in it)
-#   PROFILE_DATA_ME        contents of config/profiles/me/profile_data.yaml
-#   NAUKRI_EMAIL_ME, NAUKRI_PASSWORD_ME, GROQ_API_KEY (and/or GEMINI_API_KEY), optional TELEGRAM_*.
-# NOTE: use a PRIVATE repo. Cookies/DB persist between runs through actions/cache (best-effort: caches
-# evicted after 7 days idle). CAPTCHA/OTP cannot be solved here: log in once locally (headed) and, if you
-# want, seed the cache; otherwise expect "challenge" notifications.
+#   PROFILE_DATA_ME        contents of a user's profile_data.yaml (create the user in the app, copy the file)
+#   NAUKRI_EMAIL_ME, NAUKRI_PASSWORD_ME, optional GROQ_API_KEY / GEMINI_API_KEY / TELEGRAM_*
+# Use a PRIVATE repo. CAPTCHA/OTP cannot be solved here.
 name: naukri-agent
 on:
-  schedule:
-    - cron: "30 4,10 * * 1-6"      # UTC. = 10:00 and 16:00 IST, Mon-Sat. Keep runs sparse.
   workflow_dispatch:
     inputs:
       kind: {description: "update | search | apply | all", default: "all"}
@@ -31,13 +29,14 @@ jobs:
           path: data
           key: naukri-data-${{ github.run_id }}
           restore-keys: naukri-data-
-      - name: Write config
+      - name: Write the user profile (needs the PROFILE_DATA_ME secret)
         run: |
+          if [ -z "$PROFILE_DATA_ME" ]; then
+            echo "::error::Secret PROFILE_DATA_ME is not set. See the notes at the top of this workflow."; exit 1
+          fi
           mkdir -p config/profiles/me
-          printf '%s' "$CONFIG_YAML" > config/config.yaml
           printf '%s' "$PROFILE_DATA_ME" > config/profiles/me/profile_data.yaml
         env:
-          CONFIG_YAML: ${{ secrets.CONFIG_YAML }}
           PROFILE_DATA_ME: ${{ secrets.PROFILE_DATA_ME }}
       - name: Run agent (one pass)
         env:

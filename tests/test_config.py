@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.config import load_settings
+from app.config import ProfileCfg, load_settings
 from app.errors import ConfigError
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config" / "config.example.yaml"
@@ -51,7 +51,7 @@ def test_missing_file():
 
 def test_credentials_from_env(monkeypatch):
     s = load_settings(EXAMPLE, env={})
-    p = s.get_profile("me").model_copy(update={"folder": ""})  # ignore any local per-user .env
+    p = ProfileCfg(name="me")  # no folder: ignore any per-user .env; independent of users in this checkout
     monkeypatch.delenv("NAUKRI_PASSWORD_ME", raising=False)
     monkeypatch.delenv("NAUKRI_EMAIL_ME", raising=False)
     with pytest.raises(ConfigError):

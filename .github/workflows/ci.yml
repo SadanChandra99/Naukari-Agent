@@ -12,6 +12,8 @@ jobs:
         with: {python-version: "3.12", cache: pip}
       - run: pip install -r requirements-dev.txt ruff
       - run: ruff check app tests scripts
+      - name: Install Chromium (the page/flow tests drive a real browser)
+        run: playwright install --with-deps chromium
       - run: pytest -q
   frontend:
     runs-on: ubuntu-latest

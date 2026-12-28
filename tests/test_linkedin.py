@@ -51,7 +51,10 @@ def make(tmp_path: Path, **search):
     (folder / ".env").write_text("LINKEDIN_EMAIL=me@x.com\nLINKEDIN_PASSWORD=pw\n")
     resume = tmp_path / "cv.pdf"
     resume.write_bytes(b"%PDF-1.3 test")
-    prof = ProfileCfg(name="me", folder=str(folder), resume_path=str(resume),
+    (folder / "profile_data.yaml").write_text(  # hermetic: never depend on a user folder in the checkout
+        "name: Test User\nemail: t@example.com\nphone: '9999999999'\ntotal_experience_years: 5\nlocation: Bengaluru\n"
+        "current_company: Acme\ncurrent_role: Engineer\nskills: [{name: Python, years: 5}]\n")
+    prof = ProfileCfg(name="me", folder=str(folder), resume_path=str(resume), profile_data_path=str(folder / "profile_data.yaml"),
                       search={"li_enabled": True, "keywords": ["Python Developer"], "locations": ["Bengaluru"],
                               "delay_between_applications_seconds": [0, 0], "min_match_score": 70, **search})
     s.profiles = [prof]

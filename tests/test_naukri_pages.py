@@ -231,13 +231,15 @@ def test_resume_payload_uses_professional_name(tmp_path):
     assert resume_payload(str(f), "")["name"] == "me.pdf"
 
 
-def test_zero_caps_mean_unlimited_and_cycles_stop_when_idle(repo, monkeypatch):
+def test_zero_caps_mean_unlimited_and_cycles_stop_when_idle(repo, data, monkeypatch):
     """Agent._apply treats 0 caps as unlimited and the 'all' cycle loop stops once a cycle applies to nothing."""
     import asyncio
     from app.agent import Agent
     from app.config import load_settings
     from pathlib import Path
+    from app.config import ProfileCfg
     s = load_settings(Path(__file__).resolve().parents[1] / "config" / "config.example.yaml", env={})
+    s.profiles = [ProfileCfg(name="me")]  # hermetic: independent of users in this checkout
     s.search.max_applications_per_day = 0; s.search.max_applications_per_run = 0
     for i in range(12):  # more than the old per-run/day caps
         repo.add_job("me", {"job_id": f"j{i}", "url": "u", "title": "t", "company": "c", "posted_hours": i}, "queued", 90)
@@ -250,7 +252,7 @@ def test_zero_caps_mean_unlimited_and_cycles_stop_when_idle(repo, monkeypatch):
     sess = type("S", (), {"page": None, "save_state": staticmethod(lambda: _noop())})()
     real_sleep = asyncio.sleep
     monkeypatch.setattr("app.agent.asyncio.sleep", lambda *_: real_sleep(0))
-    out = asyncio.run(agent._apply(sess, s.get_profile("me"), s.load_profile_data(s.get_profile("me"))))
+    out = asyncio.run(agent._apply(sess, s.get_profile("me"), data))
     assert "12 applied of 12 queued" in out
 
 
