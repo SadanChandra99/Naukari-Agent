@@ -43,13 +43,17 @@ Use the UI to upload a CV / resume. To use a resume file you already have: `dock
 `docker compose cp my_cv.pdf agent:/app/config/resumes/`) and point the user's resume at `config/resumes/my_cv.pdf`.
 Back up: `docker run --rm -v naukri-agent_agent-data:/d -v "$PWD":/b alpine tar czf /b/agent-data.tgz -C /d .` (same for `agent-config`).
 
-## 2. Windows without Docker
-Install **Python 3.12** (tick "Add python.exe to PATH") and **Node.js 18+ LTS**, then double-click **`start.bat`** (or `python scripts\launch.py`).
-It creates the environment, installs packages and Chromium, builds the UI, starts the backend and opens http://localhost:8742. Ollama installed
-on Windows is used directly (no extra setup).
+## 2. Windows without Docker (one click)
+Double-click **`start.bat`**. You do **not** need Python, Node.js, the `py` launcher or admin rights: the script downloads the tiny `uv` tool,
+which fetches a private Python 3.12 into `.runtime\`, builds `.venv`, installs the packages and Chromium, starts the backend and opens
+http://localhost:8742 already signed in. The web UI ships pre-built. Python from elsewhere on the PC is never used, so a wrong or broken
+install cannot interfere. Ollama installed on Windows is used directly (no extra setup).
+First start downloads about 250 MB; later starts take seconds. If a download is blocked (proxy / antivirus / no internet) the window says what
+failed; use Docker instead.
 
-## 3. macOS / Linux without Docker
-`./start.sh` (same as above). The older two-terminal scripts `./start-backend.sh` + `./start-frontend.sh` still work (developer mode, hot reload).
+## 3. macOS / Linux without Docker (one command)
+`./start.sh` (macOS: double-click `start.command`). It does the same as `start.bat`. The older two-terminal scripts `./start-backend.sh` +
+`./start-frontend.sh` are developer mode (hot reload, needs Python and Node.js).
 
 ## Troubleshooting
 | Symptom | Fix |
@@ -61,3 +65,5 @@ on Windows is used directly (no extra setup).
 | Ollama not found from the container | Windows/macOS: set `OLLAMA_HOST=0.0.0.0` and restart Ollama. Linux: the bridge gateway is tried automatically. Podman: `OLLAMA_URL=http://host.containers.internal:11434`. |
 | Chromium crashes in the container | keep `shm_size: 1gb` (compose already sets it); for `docker run` add `--shm-size=1g`. |
 | Apple Silicon / Windows on ARM | the published image is multi-architecture (amd64 + arm64). |
+| `start.bat` closes at once / says it cannot download | Open it from a normal Explorer window (not a zip preview). Check the internet / VPN / proxy and antivirus, then run it again. It resumes where it stopped. |
+| Start fresh | Close the app and delete `.venv` and `.runtime` (your users in `config\profiles` and `data` are kept), then run `start.bat` again. |

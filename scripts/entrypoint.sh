@@ -11,12 +11,8 @@ decode() { printf '%s' "$1" | base64 -d; }
 
 # ---- first start: everything the app needs is created here, so `docker run` / `docker compose up` works with ZERO setup -------------------
 mkdir -p /app/config/profiles /app/config/resumes/inbox /data
-# default config + the user template are copied into the (empty) config volume; an existing config is never overwritten
-if [ -d /app/defaults/config ]; then
-  [ -f /app/config/config.yaml ] || { cp /app/defaults/config/config.example.yaml /app/config/config.yaml; echo "created /app/config/config.yaml"; }
-  [ -d /app/config/profiles/_template ] || cp -r /app/defaults/config/profiles/_template /app/config/profiles/_template 2>/dev/null || true
-  [ -f /app/config/config.example.yaml ] || cp /app/defaults/config/config.example.yaml /app/config/config.example.yaml 2>/dev/null || true
-fi
+# No config file is needed: the app starts with built-in defaults and no users. Users are created in the web UI (config/profiles/<user>/),
+# machine settings are saved from the UI's Settings page into /data/app_settings.json.
 # the access token for the web UI: yours (API_TOKEN) or one generated once and kept in the data volume
 if [ -z "${API_TOKEN:-}" ]; then
   if [ ! -s /data/api_token ]; then

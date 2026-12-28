@@ -32,21 +32,14 @@ No `make`? Equivalent:
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt && playwright install chromium
-cp config/config.example.yaml config/config.yaml && cp .env.example .env
+cp .env.example .env   # optional; no config file is needed
 ```
 
-## 3. Credentials and `.env`
+## 3. Credentials
 
-Open `.env` in an editor and set (no quotes, no spaces around `=`):
-
-```dotenv
-APP_ENV=local
-NAUKRI_EMAIL_ME=your-naukri-login-email
-NAUKRI_PASSWORD_ME=your-naukri-password
-```
-
-`me` is the profile name in `config/config.yaml`. For another person, add a profile `friend` and set
-`NAUKRI_EMAIL_FRIEND` / `NAUKRI_PASSWORD_FRIEND` (variable names always derive from the profile name, upper-cased).
+Logins are **per user** and entered in the web UI (Add user / Edit). They are stored in `config/profiles/<user>/.env`
+(`NAUKRI_EMAIL`, `NAUKRI_PASSWORD`, `LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`; chmod 600) and never shared between users.
+Headless servers without the UI may instead set `NAUKRI_EMAIL_<NAME>` / `NAUKRI_PASSWORD_<NAME>` (a user's own file wins).
 
 Where each secret lives: **only** in `.env` locally, or in your cloud's secret manager. They are never in `config.yaml`
 and are redacted from logs. Lock the file: `chmod 600 .env`.

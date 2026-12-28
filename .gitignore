@@ -2,7 +2,7 @@
 .env
 .env.*
 !.env.example
-config/config.yaml
+config/config.yaml*
 config/selectors.override.yaml
 
 # personal data
@@ -38,7 +38,10 @@ venv/
 
 # frontend
 frontend/node_modules/
-frontend/dist/
+# frontend/dist is committed on purpose: end users need no Node.js (rebuild: cd frontend && npm run build:release)
 frontend/.env.local
 
 .backend-port
+
+# one-click start: private Python + uv cache downloaded next to the project
+.runtime/

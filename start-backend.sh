@@ -68,12 +68,11 @@ else
   echo "    Chromium present"
 fi
 
-step "Creating config files if missing (never overwrites yours)"
+step "Creating .env if missing (no config file is needed; users and settings are added in the web UI)"
 [ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "    created .env"; }
-[ -f config/config.yaml ] || { cp config/config.example.yaml config/config.yaml; echo "    created config/config.yaml"; }
 mkdir -p config/profiles config/resumes/inbox data
 
-if grep -q '^LLM_PROVIDER=\|provider: ollama' .env config/config.yaml 2>/dev/null && ! command -v ollama >/dev/null 2>&1; then
+if ! grep -q '^LLM_PROVIDER=\(groq\|gemini\|none\)' .env 2>/dev/null && ! command -v ollama >/dev/null 2>&1; then
   c "1;33" "Note: Ollama (free local AI for screening questions) is not installed. Questions will use your profile rules and defaults."
   echo "      To enable it: https://ollama.com/download   (or set LLM_PROVIDER=groq / gemini in .env)"
 fi

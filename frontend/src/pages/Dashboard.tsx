@@ -138,6 +138,7 @@ export default function Dashboard() {
       {profiles && profiles.length === 0 && (
         <Empty title="Welcome! Let's add your first user">
           <ol className="mx-auto mt-2 max-w-md list-decimal space-y-1 pl-6 text-left">
+            <li>Open <b>Settings</b> once to choose the AI model and your time zone (optional).</li>
             <li>Click <b>Add user</b> and upload a CV (or type the details).</li>
             <li>Enter the Naukri email and password.</li>
             <li>Pick your CTC, notice period and locations.</li>

@@ -115,6 +115,12 @@ def selfcheck(settings: Settings) -> list[dict[str, Any]]:
     return checks
 
 
+class SettingsBody(BaseModel):  # module level (see TeachBody)
+    model_config = ConfigDict(extra="forbid")
+    values: dict[str, Any] = {}
+    secrets: dict[str, str] = {}
+
+
 class TeachBody(BaseModel):  # module level: FastAPI cannot resolve a model defined inside a function (it would be read as a query parameter)
     model_config = ConfigDict(extra="forbid")
     job_id: str | None = None
@@ -122,7 +128,7 @@ class TeachBody(BaseModel):  # module level: FastAPI cannot resolve a model defi
 
 
 def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, bus: EventBus, manager: RunManager,
-              token: str, static_dir: Path | None = None, lifespan: Any = None) -> FastAPI:
+              token: str, static_dir: Path | None = None, lifespan: Any = None, reload_settings: Any = None) -> FastAPI:
     store = ProfileStore(settings.profiles_dir)
 
     def auth(request: Request, authorization: str = Header(default=""), token_q: str = Query("", alias="token")) -> None:
@@ -183,6 +189,48 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     @prot.get("/system/check")
     async def system_check() -> list[dict]:
         return await asyncio.to_thread(selfcheck, settings)
+
+    # ---- machine settings (AI model, browser, time zone): edited in the UI, stored in the data dir ---- #
+    @prot.get("/settings")
+    async def get_settings() -> dict:
+        from app import app_settings as ui
+        from app.config import detect_timezone
+
+        d = settings.storage.data_dir
+        return {"values": {"llm.provider": settings.llm.provider, "llm.fallback_chain": settings.llm.fallback_chain,
+                           "llm.ollama.base_url": settings.llm.ollama.base_url, "llm.ollama.model": settings.llm.ollama.model,
+                           "llm.groq.model": settings.llm.groq.model, "llm.gemini.model": settings.llm.gemini.model,
+                           "llm.openai_compat.base_url": settings.llm.openai_compat.base_url,
+                           "llm.openai_compat.model": settings.llm.openai_compat.model,
+                           "browser.headless": settings.browser.headless, "schedule.timezone": settings.schedule.timezone},
+                "saved": sorted(ui.flat(d)), "secrets": ui.secrets_set(d), "detected_timezone": detect_timezone(),
+                "headless_locked": settings.app_env == "cloud" and os.environ.get("VNC") != "1"}
+
+    @prot.put("/settings")
+    async def put_settings(body: SettingsBody) -> dict:
+        from app import app_settings as ui
+
+        d = settings.storage.data_dir
+        try:
+            ui.save(d, body.values)
+            ui.save_secrets(d, body.secrets)
+            ui.export_secrets(d)
+            restart = await reload_settings() if reload_settings else False
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        except ConfigError as e:
+            raise HTTPException(422, str(e)) from e
+        return {"restart_needed": bool(restart), **await get_settings()}
+
+    @prot.delete("/settings/secrets/{name}", status_code=204)
+    async def delete_secret(name: str) -> None:
+        from app import app_settings as ui
+
+        if name not in ui.SECRET_NAMES:
+            raise HTTPException(404, "unknown key")
+        ui.clear_secret(settings.storage.data_dir, name)
+        if reload_settings:
+            await reload_settings()
 
     @prot.get("/schema/params")
     async def schema() -> list[dict]:

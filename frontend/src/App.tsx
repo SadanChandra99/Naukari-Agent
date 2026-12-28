@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom'
-import { api, clearToken, getToken, onUnauthorized, setToken } from './lib/api'
+import { adoptTokenFromUrl, api, clearToken, getToken, onUnauthorized, setToken } from './lib/api'
 import { ToastProvider } from './components/ui'
 import { usePoll } from './lib/usePoll'
 import Dashboard from './pages/Dashboard'
+import Settings from './pages/Settings'
 import ProfileForm from './pages/ProfileForm'
 import RunPage from './pages/RunPage'
 import Results from './pages/Results'
@@ -27,7 +28,7 @@ function TokenGate({ onDone }: { onDone: () => void }) {
     <main className="mx-auto mt-24 max-w-md p-4">
       <form onSubmit={submit} className="card space-y-3">
         <h1 className="text-xl font-bold">Welcome to Naukri Agent</h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300">Paste the access token printed by <code>start-backend.sh</code> (it is also saved as <code>API_TOKEN</code> in <code>.env</code>). You only need to do this once.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-300">Paste the access token printed in the terminal window (it is also saved as <code>API_TOKEN</code> in <code>.env</code>). You only need to do this once.</p>
         <label className="label" htmlFor="tok">Access token</label>
         <input id="tok" className="input" value={t} onChange={(e) => setT(e.target.value)} autoFocus />
         {err && <p className="error" role="alert">{err}</p>}
@@ -49,6 +50,7 @@ function Shell({ dark, toggleDark }: { dark: boolean; toggleDark: () => void }) 
           <NavLink to="/run" className={link}>Run</NavLink>
           <NavLink to="/results" className={link}>Results</NavLink>
           <NavLink to="/questions" className={link}>Needs your input{inbox && inbox.open > 0 ? ` (${inbox.open})` : ''}</NavLink>
+          <NavLink to="/settings" className={link}>Settings</NavLink>
           <button className="btn-secondary ml-auto" onClick={toggleDark} aria-label="Toggle dark mode">{dark ? '☀ Light' : '☾ Dark'}</button>
         </nav>
       </header>
@@ -59,6 +61,7 @@ function Shell({ dark, toggleDark }: { dark: boolean; toggleDark: () => void }) 
           <Route path="/users/:name/edit" element={<ProfileForm />} />
           <Route path="/users/:name/visibility" element={<Visibility />} />
           <Route path="/questions" element={<Questions />} />
+          <Route path="/settings" element={<Settings />} />
           <Route path="/run" element={<RunPage />} />
           <Route path="/results" element={<Results />} />
           <Route path="*" element={<Navigate to="/" />} />
@@ -70,7 +73,7 @@ function Shell({ dark, toggleDark }: { dark: boolean; toggleDark: () => void }) 
 
 export default function App() {
   const [dark, toggleDark] = useDark()
-  const [authed, setAuthed] = useState(() => !!getToken())
+  const [authed, setAuthed] = useState(() => { adoptTokenFromUrl(); return !!getToken() })
   useEffect(() => onUnauthorized(() => { clearToken(); setAuthed(false) }), [])
   return (
     <ToastProvider>

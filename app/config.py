@@ -27,6 +27,35 @@ from app.errors import ConfigError
 LEGACY_KEYS = ("dry_run", "approved")  # removed features: every run is live. Old config files that still say so are accepted and ignored.
 
 
+def detect_timezone() -> str:
+    """This machine's IANA time zone: $TZ, then /etc/localtime, else UTC (never a hard-coded country)."""
+    from zoneinfo import ZoneInfo
+
+    def ok(name: str) -> str:
+        try:
+            ZoneInfo(name)
+            return name
+        except Exception:  # noqa: BLE001
+            return ""
+
+    if (t := ok(os.environ.get("TZ", "").lstrip(":"))):
+        return t
+    try:
+        real = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in real and (t := ok(real.split("zoneinfo/", 1)[1])):
+            return t
+    except OSError:
+        pass
+    try:  # Windows / anything else that has tzlocal installed
+        import tzlocal  # type: ignore[import-not-found]
+
+        if (t := ok(str(tzlocal.get_localzone_name()))):
+            return t
+    except Exception:  # noqa: BLE001
+        pass
+    return "UTC"
+
+
 class _Base(BaseModel):
     # extra="forbid" turns typos in config.yaml into loud errors.
     model_config = ConfigDict(extra="forbid")
@@ -51,7 +80,7 @@ class ScheduleCfg(_Base):
     active_days: list[int] = [0, 1, 2, 3, 4, 5, 6]  # Monday=0 .. Sunday=6
     jitter_minutes: int = Field(10, ge=0)  # each run fires at +/- N minutes
     max_runs_per_day: int = Field(12, ge=1)  # per profile, across all task kinds
-    timezone: str = "Asia/Kolkata"
+    timezone: str = ""  # empty = this machine's time zone (detected); the UI offers a picker
     run_on_start: bool = False
 
     @field_validator("active_hours")
@@ -206,7 +235,7 @@ class BrowserCfg(_Base):
     viewport_width: int = 1366
     viewport_height: int = 820
     locale: str = "en-IN"
-    timezone_id: str = "Asia/Kolkata"
+    timezone_id: str = ""  # empty = same as schedule.timezone
     delay_min_seconds: float = 0.8
     delay_max_seconds: float = 2.8
     navigation_timeout_ms: int = 45000
@@ -466,6 +495,10 @@ class Settings(_Base):
     def _post(self) -> "Settings":
         if self.app_env == "cloud" and os.environ.get("VNC") != "1":
             self.browser.headless = True  # no display in the cloud (unless the container runs a virtual screen: VNC=1)
+        if not self.schedule.timezone:
+            self.schedule.timezone = detect_timezone()
+        if not self.browser.timezone_id:
+            self.browser.timezone_id = self.schedule.timezone
         data_dir = Path(self.storage.data_dir)
         if not self.storage.db_path:
             self.storage.db_path = str(data_dir / "naukri_agent.db")
@@ -506,9 +539,10 @@ class Settings(_Base):
         local: dict[str, str | None] = {}
         if profile.folder and (Path(profile.folder) / ".env").is_file():
             local = dotenv_values(Path(profile.folder) / ".env")
-        email = profile.email or os.environ.get(profile.email_env or f"NAUKRI_EMAIL_{sfx}", "") or local.get("NAUKRI_EMAIL") or ""
+        # the user's own folder (entered in the UI) wins; per-user env vars are only a fallback (CI / containers). Never a shared login.
         pw_env = profile.password_env or f"NAUKRI_PASSWORD_{sfx}"
-        password = os.environ.get(pw_env, "") or local.get("NAUKRI_PASSWORD") or ""
+        email = profile.email or local.get("NAUKRI_EMAIL") or os.environ.get(profile.email_env or f"NAUKRI_EMAIL_{sfx}", "") or ""
+        password = local.get("NAUKRI_PASSWORD") or os.environ.get(pw_env, "") or ""
         if not email or not password:
             raise ConfigError(f"missing credentials for profile '{profile.name}': set {pw_env} in .env, or NAUKRI_EMAIL / NAUKRI_PASSWORD in {profile.folder or 'its folder'}/.env")
         return email, password
@@ -519,8 +553,8 @@ class Settings(_Base):
         local: dict[str, str | None] = {}
         if profile.folder and (Path(profile.folder) / ".env").is_file():
             local = dotenv_values(Path(profile.folder) / ".env")
-        email = os.environ.get(f"LINKEDIN_EMAIL_{sfx}", "") or local.get("LINKEDIN_EMAIL") or ""
-        password = os.environ.get(f"LINKEDIN_PASSWORD_{sfx}", "") or local.get("LINKEDIN_PASSWORD") or ""
+        email = local.get("LINKEDIN_EMAIL") or os.environ.get(f"LINKEDIN_EMAIL_{sfx}", "") or ""
+        password = local.get("LINKEDIN_PASSWORD") or os.environ.get(f"LINKEDIN_PASSWORD_{sfx}", "") or ""
         if not email or not password:
             raise ConfigError(f"missing LinkedIn login for '{profile.name}': add it in the UI (Edit user, LinkedIn) or set LINKEDIN_EMAIL / LINKEDIN_PASSWORD in {profile.folder or 'its folder'}/.env")
         return email, password
@@ -656,25 +690,40 @@ def discover_profiles(root: Path, explicit: list[dict[str, Any]]) -> list[dict[s
     return [by_name[n] for n in order]
 
 
-def load_settings(path: str | os.PathLike[str] | None = None, env: Mapping[str, str] | None = None) -> Settings:
+def load_settings(path: str | os.PathLike[str] | None = None, env: Mapping[str, str] | None = None,
+                  app_settings: bool | None = None) -> Settings:
+    """Settings = built-in neutral defaults  <  optional config file (advanced / deployment)  <  env vars  <  what the user saved in the UI.
+
+    No config file is needed: a fresh install starts with no users and no settings. People, preferences and logins live in
+    config/profiles/<user>/; machine settings (AI model, browser, time zone) are edited on the Settings page and stored in
+    <data_dir>/app_settings.json.
+    """
     load_dotenv(override=False)  # real env vars win over .env
     env = env if env is not None else os.environ
-    chosen = str(path or env.get("CONFIG_FILE") or "")
-    if not chosen:  # note: Path("") == Path("."), so decide before building a Path
-        chosen = next((c for c in ("config/config.yaml", "config/config.example.yaml") if Path(c).exists()), "")
+    chosen = str(path or "")
+    if not chosen and env.get("CONFIG_FILE") and Path(str(env["CONFIG_FILE"])).is_file():
+        chosen = str(env["CONFIG_FILE"])
+    if not chosen and Path("config/config.yaml").is_file():  # note: Path("") == Path("."), so decide before building a Path
+        chosen = "config/config.yaml"
     cfg_path = Path(chosen) if chosen else Path("config/config.yaml")
-    if not chosen or not cfg_path.is_file():
-        raise ConfigError(f"config file not found: {cfg_path} (copy config/config.example.yaml to config/config.yaml)")
-    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    if chosen and not cfg_path.is_file():
+        raise ConfigError(f"config file not found: {cfg_path}")
+    raw = (yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}) if chosen else {}
     envs = raw.pop("environments", {}) or {}
     app_env = str(env.get("APP_ENV") or raw.get("app_env") or "local")
     raw = deep_merge(raw, envs.get(app_env, {}) or {})
     raw["app_env"] = app_env
     raw = apply_env_overrides(raw, env)
+    if app_settings if app_settings is not None else path is None:
+        from app import app_settings as ui_settings
+
+        data_dir = str((raw.get("storage") or {}).get("data_dir") or "./data")
+        raw = deep_merge(raw, ui_settings.load(data_dir))
+        ui_settings.export_secrets(data_dir)
     raw["profiles"] = discover_profiles(Path(str(raw.get("profiles_dir") or "config/profiles")), raw.get("profiles") or [])
     try:
         s = Settings(**raw)
     except Exception as e:  # pydantic ValidationError -> friendly
         raise ConfigError(f"invalid config {cfg_path}: {e}") from e
-    s.config_path = str(cfg_path)
+    s.config_path = str(cfg_path) if chosen else ""
     return s

@@ -16,14 +16,20 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 ---
 
 
-## Quick start (any machine)
+## Quick start (any machine): one click, nothing to install first
 
-**Docker or Podman (Windows, macOS, Linux)** - nothing else to install:
-```
-docker compose up -d
-```
-then open http://localhost:8742 (the access token is in `docker compose logs agent`). Ollama on your PC is detected automatically.
-**Windows without Docker:** double-click `start.bat`. **macOS/Linux:** `./start.sh`. Details, Ollama and troubleshooting: [docs/DOCKER.md](docs/DOCKER.md).
+| Your computer | Do this |
+|---|---|
+| **Windows** | Download / clone the project, then **double-click `start.bat`** |
+| **macOS** | Double-click **`start.command`** (first time: right-click, Open) or run `./start.sh` |
+| **Linux** | `./start.sh` |
+| **Any, with Docker or Podman** | `docker compose up -d`, then open http://localhost:8742 (token: `docker compose logs agent`) |
+
+No Python, no Node.js, no admin rights and no `py` launcher are needed. The first start downloads a private Python 3.12 (into `.runtime/`),
+the packages and the Chromium browser (about 250 MB, a few minutes), then opens the app in your browser already signed in.
+Later starts take a few seconds. Nothing is installed system-wide; delete the folder to remove everything.
+The app starts empty: use **Settings** (AI model, time zone) and **Add user** (upload a CV) in the browser.
+If you have Ollama it is found automatically. Details and troubleshooting: [docs/DOCKER.md](docs/DOCKER.md).
 
 ## Quick start (web UI) - two commands
 
@@ -67,21 +73,15 @@ python scripts/setup.py
 4. create `config/config.yaml` and `.env`, 5. **install Ollama and download an AI model that fits your RAM**
 (a few GB, one time; use `--no-ollama` to skip it).
 
-### Step 3: put in your Naukri login
-Open the file **`.env`** in Notepad / any editor and fill in (no quotes, no spaces):
-```
-NAUKRI_EMAIL_ME=your_email@example.com
-NAUKRI_PASSWORD_ME=your_password
-```
-For a second person use `NAUKRI_EMAIL_FRIEND=` and `NAUKRI_PASSWORD_FRIEND=` (see "Add a friend's profile" below).
-`.env` is private: never share it or commit it.
+### Step 3: open the app and add yourself (nothing to edit by hand)
+Start the backend and the UI (`./start.sh`, `start.bat` or `docker compose up -d`) and open the address it prints.
+The app starts **empty**: no users and no config file. In the browser:
+1. **Settings** (optional): pick the AI model and your time zone. Machine-level only.
+2. **Add user**: upload your CV. The agent reads it and builds your profile data and search settings.
+3. Enter **your own** Naukri (and optionally LinkedIn) email and password, then your CTC, notice period and locations.
 
-### Step 4: put in your details and resume
-1. Copy your resume into **`config/resumes/`** (for example `config/resumes/me.pdf`).
-2. Open **`config/profiles/me/profile_data.yaml`** and fill in your real details: name, experience, current/expected CTC,
-   notice period, location, skills with years. The agent answers Naukri's chatbot questions **only** from this file.
-3. Open **`config/config.yaml`** and set under `profiles:` the `resume_path` (your resume's file name) and under `search:`
-   your job titles (`keywords`), `locations`, `experience_min/max` and `salary_min_lpa`.
+Everything is stored per user in `config/profiles/<name>/` (profile data, settings, resume, and the logins in a private `.env`).
+Several people can be added; each one only ever uses their own login and details. No login is shared or global.
 
 ### Step 5: check, then run
 Use the Python inside `.venv` (Windows: `.venv\Scripts\python`, macOS/Linux: `.venv/bin/python`):

@@ -1,3 +1,3 @@
 node_modules
-dist
+# dist is committed on purpose: end users need no Node.js (rebuild with: npm run build:release (never plain build: it would bake your dev token from .env.local into the bundle))
 .env

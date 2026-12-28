@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Start Naukri Agent on Windows, macOS or Linux with ONE command (standard library only):
 
-    python scripts/launch.py            (Windows: just double-click start.bat)
+    start.bat (Windows, double-click)   ./start.sh (macOS/Linux)   -> they fetch a private Python 3.12, then run this file.
+    python scripts/launch.py            (if you already have Python 3.11-3.13)
 
-First run: creates .venv, installs the Python packages and Chromium, builds the web UI (needs Node.js 18+ once), creates config.yaml / .env.
+First run: creates .venv (if needed), installs the Python packages and Chromium, creates .env (no config file is needed).
+The web UI ships pre-built (frontend/dist), so Node.js is NOT needed; it is only used if you pass --rebuild-ui.
 Every run: starts the backend, which serves the web UI on the same port, and opens it in your browser.
 Options:  --port N   --host H   --no-browser   --rebuild-ui
 No Python / Node on this machine?  Use Docker instead:  docker compose up -d   (see docs/DOCKER.md)
@@ -54,7 +56,7 @@ def find_python() -> str:
                 continue
             if out == "True":
                 return " ".join(cand)
-    die(f"Python {sys.version.split()[0]} found; need 3.11, 3.12 or 3.13.", "install Python 3.12 from https://www.python.org/downloads/ (tick 'Add to PATH'), "
+    die(f"Python {sys.version.split()[0]} found; need 3.11, 3.12 or 3.13.", "run start.bat (Windows) or ./start.sh (macOS/Linux): they download the right Python by themselves, "
         "or use Docker: docker compose up -d")
     return ""
 
@@ -104,7 +106,7 @@ def ensure_ui(rebuild: bool) -> None:
         return
     npm = shutil.which("npm.cmd" if WIN else "npm") or shutil.which("npm")
     if not npm:
-        die("the web UI is not built and Node.js is not installed.", "install Node.js 18+ LTS from https://nodejs.org and run again, or use Docker: docker compose up -d")
+        die("the web UI is not built and Node.js is not installed.", "re-download the project (frontend/dist is part of it), or install Node.js 18+ and run again, or use Docker: docker compose up -d")
     say("Building the web UI (one time, ~1-2 minutes)")
     fe = ROOT / "frontend"
     if run([npm, "ci", "--no-audit", "--no-fund"], cwd=fe) != 0 and run([npm, "install", "--no-audit", "--no-fund"], cwd=fe) != 0:
@@ -114,16 +116,14 @@ def ensure_ui(rebuild: bool) -> None:
 
 
 def ensure_config() -> None:
-    env, cfg = ROOT / ".env", ROOT / "config" / "config.yaml"
+    env = ROOT / ".env"
     if not env.exists():
         shutil.copy(ROOT / ".env.example", env)
         print("    created .env")
     text = env.read_text(encoding="utf-8")
-    if "\nAPI_TOKEN=" not in "\n" + text:
+    if not any(line.startswith("API_TOKEN=") and line.split("=", 1)[1].strip() for line in text.splitlines()):  # missing or empty
+        text = "\n".join(line for line in text.splitlines() if not line.startswith("API_TOKEN="))
         env.write_text(text.rstrip("\n") + f"\nAPI_TOKEN={secrets.token_urlsafe(24)}\n", encoding="utf-8")
-    if not cfg.exists():
-        shutil.copy(ROOT / "config" / "config.example.yaml", cfg)
-        print("    created config/config.yaml")
     for d in ("config/profiles", "config/resumes/inbox", "data"):
         (ROOT / d).mkdir(parents=True, exist_ok=True)
 
@@ -160,7 +160,7 @@ def main() -> int:
     env = {**os.environ, "WEB_HOST": a.host, "WEB_PORT": str(port), "PYTHONUTF8": "1"}
     (ROOT / ".backend-port").write_text(str(port))
     if not a.no_browser:
-        threading.Timer(4.0, lambda: webbrowser.open(url)).start()
+        threading.Timer(4.0, lambda: webbrowser.open(f"{url}/#token={token()}")).start()  # the UI keeps the token and clears the address bar
     try:
         return subprocess.call([str(VPY), "-m", "app.web"], cwd=ROOT, env=env)
     except KeyboardInterrupt:

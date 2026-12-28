@@ -58,3 +58,12 @@ export interface PendingQuestion {
   question: string; input_type: string; options: string[]; status: 'open' | 'answered' | 'skipped'; answer: string | null; created_at: string
 }
 export interface QuestionsResponse { open: number; questions: PendingQuestion[] }
+
+export interface MachineSettings {
+  values: Record<string, string | boolean | string[]>
+  saved: string[]
+  secrets: Record<string, boolean>
+  detected_timezone: string
+  headless_locked: boolean
+  restart_needed?: boolean
+}

@@ -44,6 +44,15 @@ def ensure_api_token(env_file: Path = ROOT / ".env", var: str = "API_TOKEN") -> 
     return tok
 
 
+def make_llm(settings):  # noqa: ANN001, ANN201
+    """Find Ollama (host / container / compose service) and a usable model, then build the provider."""
+    if settings.llm.provider == "ollama" or "ollama" in settings.llm.fallback_chain:
+        from app.ai.ollama_manager import choose_model, resolve_ollama_url
+        settings.llm.ollama.base_url = resolve_ollama_url(settings.llm.ollama.base_url)
+        settings.llm.ollama.model = choose_model(settings.llm.ollama.base_url, settings.llm.ollama.model)
+    return build_provider(settings.llm)
+
+
 def build_app():
     os.chdir(ROOT)  # config paths are relative to the repo root
     token = ensure_api_token()
@@ -52,11 +61,7 @@ def build_app():
     setup_logging(settings.storage)
     bus = EventBus()
     logging.getLogger().addHandler(EventLogHandler(bus))
-    if settings.llm.provider == "ollama" or "ollama" in settings.llm.fallback_chain:  # find Ollama (host / container / compose service) and a usable model
-        from app.ai.ollama_manager import choose_model, resolve_ollama_url
-        settings.llm.ollama.base_url = resolve_ollama_url(settings.llm.ollama.base_url)
-        settings.llm.ollama.model = choose_model(settings.llm.ollama.base_url, settings.llm.ollama.model)
-    llm = build_provider(settings.llm)
+    llm = make_llm(settings)
     repo = Repository(settings.storage.db_path, settings.schedule.timezone)
     notifier = Notifier(settings.notify)
     agent = Agent(settings, repo, notifier, llm)
@@ -75,10 +80,23 @@ def build_app():
         yield
         scheduler.stop()
         await manager.shutdown()
-        await llm.aclose()
+        await agent.llm.aclose()
         repo.close()
 
-    return create_v1(settings, scheduler, repo, bus, manager, token, ROOT / "frontend" / "dist", lifespan)
+    async def reload_machine_settings() -> bool:
+        """Apply what the user just saved on the Settings page without a restart. Returns True if a restart is still needed."""
+        fresh = load_settings()
+        old_tz = settings.schedule.timezone
+        settings.llm, settings.browser = fresh.llm, fresh.browser
+        settings.schedule.timezone = fresh.schedule.timezone
+        old = agent.llm
+        agent.llm = await asyncio.to_thread(make_llm, settings)
+        if old is not None:
+            with contextlib.suppress(Exception):
+                await old.aclose()
+        return fresh.schedule.timezone != old_tz
+
+    return create_v1(settings, scheduler, repo, bus, manager, token, ROOT / "frontend" / "dist", lifespan, reload_machine_settings)
 
 
 def main() -> int:

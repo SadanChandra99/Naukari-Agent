@@ -22,8 +22,7 @@ ENV WEB_HOST=0.0.0.0 \
     NA_BROWSER__HEADLESS=false \
     NA_LLM__PROVIDER=ollama \
     NA_LLM__OLLAMA__BASE_URL=http://host.docker.internal:11434 \
-    NA_STORAGE__DATA_DIR=/data \
-    CONFIG_FILE=/app/config/config.yaml
+    NA_STORAGE__DATA_DIR=/data
 
 WORKDIR /app
 COPY requirements.txt .

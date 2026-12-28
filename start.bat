@@ -1,10 +1,13 @@
 @echo off
-REM Naukri Agent on Windows: double-click this file. First run installs everything (needs Python 3.11-3.13; Node.js 18+ once, to build the UI).
-REM No Python/Node?  Use Docker instead:  docker compose up -d   (docs\DOCKER.md)
+REM Naukri Agent on Windows: DOUBLE-CLICK this file. Nothing needs to be installed first (no Python, no Node, no admin rights).
+REM The first run downloads what it needs (~250 MB, a few minutes). Later runs start in seconds.
+setlocal
 cd /d "%~dp0"
-where py >nul 2>nul && (py -3 scripts\launch.py %* & goto :done)
-where python >nul 2>nul && (python scripts\launch.py %* & goto :done)
-echo Python was not found. Install Python 3.12 from https://www.python.org/downloads/ (tick "Add python.exe to PATH"),
-echo or use Docker:  docker compose up -d
-:done
+title Naukri Agent
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\bootstrap.ps1" %*
+set RC=%ERRORLEVEL%
+echo.
+if not "%RC%"=="0" echo Naukri Agent stopped with an error (code %RC%). Read the message above.
+echo You can close this window.
 pause
+exit /b %RC%

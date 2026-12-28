@@ -1,8 +1,15 @@
-import type { AgentEvent, AutoKind, Platform, QuestionsResponse, VisibilityResponse, AutoStatus, Check, CvPreview, FieldSchema, Job, ProfileCard, QA, Run, RunKind, Values } from './types'
+import type { MachineSettings, AgentEvent, AutoKind, Platform, QuestionsResponse, VisibilityResponse, AutoStatus, Check, CvPreview, FieldSchema, Job, ProfileCard, QA, Run, RunKind, Values } from './types'
 
 const TOKEN_KEY = 'naukri_agent_token'
 export const getToken = (): string => localStorage.getItem(TOKEN_KEY) || (import.meta.env.VITE_API_TOKEN as string | undefined) || ''
 export const setToken = (t: string): void => localStorage.setItem(TOKEN_KEY, t.trim())
+/** One-click start opens http://host:port/#token=...; keep the token and remove it from the address bar (a #fragment is never sent to the server). */
+export function adoptTokenFromUrl(): void {
+  const m = /[#&]token=([^&]+)/.exec(window.location.hash)
+  if (!m) return
+  setToken(decodeURIComponent(m[1]))
+  window.history.replaceState(null, '', window.location.pathname + window.location.search)
+}
 export const clearToken = (): void => localStorage.removeItem(TOKEN_KEY)
 
 export class ApiError extends Error {
@@ -47,6 +54,10 @@ export const api = {
   health: () => fetch('/api/v1/health').then((r) => r.ok),
   check: () => request<Check[]>('/system/check'),
   schema: () => request<FieldSchema[]>('/schema/params'),
+  settings: () => request<MachineSettings>('/settings'),
+  saveSettings: (values: Record<string, unknown>, secrets: Record<string, string> = {}) =>
+    request<MachineSettings>('/settings', json('PUT', { values, secrets })),
+  deleteSecret: (name: string) => request<void>(`/settings/secrets/${name}`, json('DELETE')),
   profiles: () => request<ProfileCard[]>('/profiles'),
   profile: (n: string) => request<ProfileCard>(`/profiles/${n}`),
   createProfile: (name: string, display_name = '') => request<ProfileCard>('/profiles', json('POST', { name, display_name })),
