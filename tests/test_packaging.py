@@ -27,15 +27,27 @@ def test_requirements_cover_windows_needs() -> None:
     assert "tzdata" in req and "tzlocal" in req  # Windows has no system time-zone database
 
 
-def test_shipped_ui_contains_no_developer_token() -> None:
-    """`npm run build` bakes VITE_API_TOKEN from frontend/.env* into the bundle; the committed UI must come from `npm run build:release`."""
+def test_no_build_can_contain_a_token() -> None:
+    """The UI gets its access token at runtime (#token= link), never from a build-time variable, so a build can never leak one."""
     import re
 
+    for f in [*(ROOT / "frontend" / "src").rglob("*.ts*"), *(ROOT / "scripts").glob("*"), ROOT / "start-frontend.sh", ROOT / "frontend" / "package.json"]:
+        if f.is_file() and f.name != "test_packaging.py":
+            assert "VITE_API_TOKEN" not in f.read_text(encoding="utf-8", errors="ignore").replace("rm -f .env.local", ""), f"{f} reads a build-time token"
     secrets = set()
-    for f in (ROOT / "frontend").glob(".env*"):
-        if f.name.endswith(".example"):
-            continue
-        secrets |= {m.group(1).strip() for m in re.finditer(r"^VITE_API_TOKEN=(.+)$", f.read_text(encoding="utf-8"), re.M) if m.group(1).strip()}
+    for f in (ROOT / ".env", ROOT / "data" / "api_token"):
+        if f.is_file():
+            secrets |= {m.strip() for m in re.findall(r"^API_TOKEN=(.+)$", f.read_text(encoding="utf-8"), re.M)} | ({f.read_text().strip()} if f.name == "api_token" else set())
     for js in (ROOT / "frontend" / "dist").rglob("*.js"):
         text = js.read_text(encoding="utf-8")
-        assert not any(s in text for s in secrets), f"{js.name} contains a dev access token: rebuild with `npm run build:release`"
+        assert not any(t and len(t) > 8 and t in text for t in secrets), f"{js.name} contains an access token"
+
+
+def test_shipped_ui_matches_its_source() -> None:
+    """If this fails, frontend/src changed without rebuilding frontend/dist: run start.sh / start.bat once (it rebuilds by itself) and commit."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_ui", ROOT / "scripts" / "build_ui.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.is_current(), "frontend/dist is out of date with frontend/src"

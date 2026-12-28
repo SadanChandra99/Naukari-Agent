@@ -27,7 +27,7 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 
 No Python, no Node.js, no admin rights and no `py` launcher are needed. The first start downloads a private Python 3.12 (into `.runtime/`),
 the packages and the Chromium browser (about 250 MB, a few minutes), then opens the app in your browser already signed in.
-Later starts take a few seconds. Nothing is installed system-wide; delete the folder to remove everything.
+Later starts take a few seconds. The pages and the Chromium window you watch are the same as before: the app opens in your browser, and every run opens a **visible Chromium window** so you can see what it updates and applies (Settings: *Show the browser window*). Nothing is installed system-wide; delete the folder to remove everything.
 The app starts empty: use **Settings** (AI model, time zone) and **Add user** (upload a CV) in the browser.
 If you have Ollama it is found automatically. Details and troubleshooting: [docs/DOCKER.md](docs/DOCKER.md).
 

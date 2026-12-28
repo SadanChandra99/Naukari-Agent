@@ -56,7 +56,7 @@ if ! grep -q '^API_TOKEN=.' ../.env; then
   printf '\nAPI_TOKEN=%s\n' "$TOKEN" >> ../.env
 fi
 TOKEN=$(grep '^API_TOKEN=' ../.env | tail -1 | cut -d= -f2-)
-printf 'VITE_API_TOKEN=%s\n' "$TOKEN" > .env.local   # git-ignored; pre-fills the login screen in dev
+rm -f .env.local   # older versions wrote the token here and Vite copied it into builds; the token is now passed at runtime in the #token= link
 
 if [ "$BUILD" = 1 ]; then
   step "Building the UI"
@@ -77,5 +77,6 @@ fi
 export VITE_BACKEND="http://127.0.0.1:$BP"   # the dev server proxies /api to the backend
 echo "    talking to the backend at $VITE_BACKEND"
 step "Starting the UI"
-c "1;32" "Open  http://localhost:$PORT   (access token is pre-filled; it is also in .env as API_TOKEN)"
+c "1;32" "Open  http://localhost:$PORT/#token=$TOKEN   (the link signs you in; the token is also in .env as API_TOKEN)"
+( sleep 4; { command -v open >/dev/null 2>&1 && open "http://localhost:$PORT/#token=$TOKEN"; } || { command -v xdg-open >/dev/null 2>&1 && xdg-open "http://localhost:$PORT/#token=$TOKEN"; } ) >/dev/null 2>&1 &
 exec npm run dev -- --host 127.0.0.1 --port "$PORT" --strictPort

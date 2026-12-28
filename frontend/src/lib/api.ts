@@ -1,7 +1,7 @@
 import type { MachineSettings, AgentEvent, AutoKind, Platform, QuestionsResponse, VisibilityResponse, AutoStatus, Check, CvPreview, FieldSchema, Job, ProfileCard, QA, Run, RunKind, Values } from './types'
 
 const TOKEN_KEY = 'naukri_agent_token'
-export const getToken = (): string => localStorage.getItem(TOKEN_KEY) || (import.meta.env.VITE_API_TOKEN as string | undefined) || ''
+export const getToken = (): string => localStorage.getItem(TOKEN_KEY) || ''
 export const setToken = (t: string): void => localStorage.setItem(TOKEN_KEY, t.trim())
 /** One-click start opens http://host:port/#token=...; keep the token and remove it from the address bar (a #fragment is never sent to the server). */
 export function adoptTokenFromUrl(): void {

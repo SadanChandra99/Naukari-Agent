@@ -100,19 +100,13 @@ def ensure_chromium() -> None:
 
 
 def ensure_ui(rebuild: bool) -> None:
-    dist = ROOT / "frontend" / "dist" / "index.html"
-    if dist.exists() and not rebuild:
-        print("    web UI already built")
-        return
-    npm = shutil.which("npm.cmd" if WIN else "npm") or shutil.which("npm")
-    if not npm:
-        die("the web UI is not built and Node.js is not installed.", "re-download the project (frontend/dist is part of it), or install Node.js 18+ and run again, or use Docker: docker compose up -d")
-    say("Building the web UI (one time, ~1-2 minutes)")
-    fe = ROOT / "frontend"
-    if run([npm, "ci", "--no-audit", "--no-fund"], cwd=fe) != 0 and run([npm, "install", "--no-audit", "--no-fund"], cwd=fe) != 0:
-        die("npm install failed", "check your internet connection and run again")
-    if run([npm, "run", "build"], cwd=fe) != 0:
-        die("the UI build failed")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_ui
+
+    state = build_ui.ensure(say, force=rebuild)
+    if state == "missing":
+        die("the web UI is missing and Node.js is not installed.", "re-download the project (frontend/dist is part of it), or install Node.js 18+ and run again, or use Docker: docker compose up -d")
+    print({"current": "    web UI up to date", "built": "    web UI rebuilt", "shipped": "    web UI: using the shipped build"}[state])
 
 
 def ensure_config() -> None:
