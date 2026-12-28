@@ -16,46 +16,70 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 ---
 
 
-## Quick start (any machine): one click, nothing to install first
+## Run it from the start (any machine)
+
+**New here? Read [GETTING_STARTED.md](GETTING_STARTED.md): a short step-by-step for Windows and macOS.**
+
+### 1. Get the latest code
+```bash
+git clone https://github.com/SadanChandra99/Naukari-Agent.git
+cd Naukari-Agent
+```
+No Git? On GitHub press **Code, Download ZIP**, unzip it and open that folder.
+Already have it and want the **updated code**? Inside the folder: `git pull` (see "Updating" below).
+
+### 2. Start it (pick one; nothing else needs installing first)
 
 | Your computer | Do this |
 |---|---|
-| **Windows** | Download / clone the project, then **double-click `start.bat`** |
+| **Windows** | Double-click **`start.bat`** |
 | **macOS** | Double-click **`start.command`** (first time: right-click, Open) or run `./start.sh` |
-| **Linux** | `./start.sh` |
-| **Any, with Docker or Podman** | `docker compose up -d`, then open http://localhost:8742 (token: `docker compose logs agent`) |
-| **Backend in a container, UI on your computer** | Double-click **`start-container.bat`** (Windows), **`start-container.command`** (macOS) or run `./start-container.sh` (needs Docker Desktop or Podman running) |
+| **Linux** | Run `./start.sh` |
+| **Backend in Docker/Podman, UI + Chromium on your computer** | Double-click **`start-container.bat`** / **`start-container.command`**, or run `./start-container.sh` (Docker Desktop or Podman must be running) |
+| **Everything inside Docker** | `docker compose up -d`, then open http://localhost:8742 (token: `docker compose logs agent`) |
 
-**Container + local UI (`start-container.*`):** starts the backend in Docker/Podman, then serves the web UI on your own computer at
-http://localhost:5742 and opens it already signed in. No token to copy: the project's `.env` holds one `API_TOKEN`, the container is
-started with it, and the UI reads the same file. `start-ui.*` runs only the UI for a backend that is already running (`--backend URL`).
-The agent's **Chromium opens on your own desktop, exactly as when running natively** (CAPTCHA, Teach mode and Gmail sign-in work in that window):
-`start-container.*` also starts a small browser server on your computer and the container drives it. No VNC. (`--container-browser` keeps the browser inside the container, viewable at http://localhost:6080.)
+No Python, Node.js, admin rights or `py` launcher are needed. The first start downloads a private Python 3.12 (into `.runtime/`), the packages and
+Chromium (about 250 MB, a few minutes), then opens the app in your browser **already signed in**. Later starts take a few seconds.
+Nothing is installed system-wide; delete the folder to remove everything. If you have Ollama it is found automatically.
 
-No Python, no Node.js, no admin rights and no `py` launcher are needed. The first start downloads a private Python 3.12 (into `.runtime/`),
-the packages and the Chromium browser (about 250 MB, a few minutes), then opens the app in your browser already signed in.
-Later starts take a few seconds. The pages and the Chromium window you watch are the same as before: the app opens in your browser, and every run opens a **visible Chromium window** so you can see what it updates and applies (Settings: *Show the browser window*). Nothing is installed system-wide; delete the folder to remove everything.
-The app starts empty: use **Settings** (AI model, time zone) and **Add user** (upload a CV) in the browser.
-If you have Ollama it is found automatically. Details and troubleshooting: [docs/DOCKER.md](docs/DOCKER.md).
+### 3. First use (in the browser)
+The app starts **empty**: no config file and no users.
+1. **Settings** (optional): AI model and time zone.
+2. **Add user**: upload your CV (PDF/DOCX); the agent builds your profile and search settings from it. Enter **your own** Naukri (and optionally LinkedIn) email and password, then CTC, notice period and locations.
+3. **Run** (or Dashboard, **Start**): it applies for real. Watch the **Live activity** and **Applied jobs** on the Dashboard, and the Chromium window on your desktop.
+Everything is stored per user in `config/profiles/<name>/` (logins in a private `.env` there). Nothing personal is global or committed to git.
 
-## Quick start (web UI) - two commands
+### Backend in a container, UI on your computer (`start-container.*`)
+Starts the backend in Docker/Podman, then serves the web UI on your computer at http://localhost:5742, signed in. No token to copy: the project's `.env`
+holds one `API_TOKEN`, the container is started with it and the UI reads the same file. The agent's **Chromium opens on your own desktop, as when running
+natively** (CAPTCHA, Teach mode, Gmail sign-in work in that window): `start-container.*` also starts a small browser server on your computer that the container drives.
+No VNC (`--container-browser` keeps the browser inside the container, viewable at http://localhost:6080). `start-ui.*` runs only the UI for a backend that already
+runs (`--backend URL`). A specific branch's image: `./start-container.sh --image ghcr.io/sadanchandra99/naukari-agent:<branch-name>`.
 
+### Updating to the latest code
+| How you run it | Update |
+|---|---|
+| `start.bat` / `start.sh` / `start.command` | Close it, `git pull`, start it again. It installs new packages and rebuilds the UI by itself when needed. |
+| `start-container.*` | `git pull`, then start it again. It pulls the new image (or builds it if none is published yet). Force a rebuild: `docker compose up -d --build`. |
+| `docker compose up -d` | `git pull && docker compose pull && docker compose up -d` |
+Your users, logins and data are kept (`config/profiles/`, `data/`, or the Docker volumes). Start fresh: close the app and delete `.venv` and `.runtime`.
+
+### Stopping
+Press **Ctrl+C** in the window (or close it). A container backend keeps running until `docker compose down`. Problems: [docs/DOCKER.md](docs/DOCKER.md).
+
+### Developer mode (hot reload; needs your own Python 3.11-3.13 and Node.js 18+)
 ```bash
-./start-backend.sh      # terminal 1: installs everything on first run, then starts the API on http://127.0.0.1:8742
-./start-frontend.sh     # terminal 2: starts the UI; open http://localhost:5742 (the access token is pre-filled)
+./start-backend.sh      # terminal 1: API on http://127.0.0.1:8742
+./start-frontend.sh     # terminal 2: UI with hot reload on http://localhost:5742 (opens signed in)
 ```
-Then in the browser: **Add user** (upload a CV or type the details) -> enter the Naukri login -> pick CTC, notice period and
-locations -> **Run**: tick several users to run them at the same time, press **Start applying** (it applies for real; the Applied jobs list on the Dashboard fills in as it goes; there is no preview mode). Details, screenshots placeholders, architecture and troubleshooting:
-**[docs/UI.md](docs/UI.md)**. `./start-frontend.sh --build` builds the UI once so the backend serves everything on one port.
-
-> **Step-by-step guide (Ollama install, API keys, local run, Docker, every cloud): [docs/SETUP.md](docs/SETUP.md)**
+Details, architecture and troubleshooting: **[docs/UI.md](docs/UI.md)**; step by step for every platform and cloud: **[docs/SETUP.md](docs/SETUP.md)**.
 
 ## LinkedIn (optional, per user)
 The same agent can also apply on **LinkedIn** (Easy Apply, plus "Apply" jobs that open the employer's own site, filled from your profile data).
 It is read-only on your LinkedIn profile, asks you in **Needs your input** instead of guessing, and is switched on per user (Edit user ->
 LinkedIn). **Read the risk note first** (automation can get a LinkedIn account restricted): [docs/LINKEDIN.md](docs/LINKEDIN.md).
 
-## Beginner guide: run it step by step (Windows, macOS, Linux)
+## Manual setup with your own Python (advanced; the one-click start above does all this for you)
 
 No coding, Claude or AI account is needed. The "AI" part is **Ollama**, a free program that runs on your own computer;
 the agent starts it and downloads the model by itself.
@@ -90,7 +114,7 @@ The app starts **empty**: no users and no config file. In the browser:
 Everything is stored per user in `config/profiles/<name>/` (profile data, settings, resume, and the logins in a private `.env`).
 Several people can be added; each one only ever uses their own login and details. No login is shared or global.
 
-### Step 5: check, then run
+### Step 4: check, then run
 Use the Python inside `.venv` (Windows: `.venv\Scripts\python`, macOS/Linux: `.venv/bin/python`):
 ```
 .venv\Scripts\python -m app --check                              # 1. validates your files
@@ -99,7 +123,7 @@ Use the Python inside `.venv` (Windows: `.venv\Scripts\python`, macOS/Linux: `.v
 The first time, Naukri may show an OTP or CAPTCHA: solve it in the browser window; the session is then saved.
 Results: the console log, the `data/logs` folder, and Naukri's own page https://www.naukri.com/myapply/historypage.
 
-### Step 6: confirm the applications really went through
+### Step 5: confirm the applications really went through
 ```
 .venv\Scripts\python scripts/verify_applied.py me          # add more profile names to check several
 ```
