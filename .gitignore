@@ -10,7 +10,6 @@ config/profiles/*/
 !config/profiles/me/
 !config/profiles/_template/
 config/profiles/me/*
-!config/profiles/me/profile_data.yaml
 config/resumes/*
 !config/resumes/.gitkeep
 
