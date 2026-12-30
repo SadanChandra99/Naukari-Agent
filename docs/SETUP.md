@@ -122,7 +122,7 @@ If it prints `LLM FAILED … ollama unreachable` the server isn't running (Step 
 ### Option C: Google Gemini (free tier)
 
 1. https://aistudio.google.com/apikey → *Create API key*.
-2. `.env`: `GEMINI_API_KEY=...` and `LLM_PROVIDER=gemini`  (model default `gemini-2.5-flash`, override `NA_LLM__GEMINI__MODEL`).
+2. `.env`: `GEMINI_API_KEY=...` and `LLM_PROVIDER=gemini`  (model default `gemini-flash-latest`, override `NA_LLM__GEMINI__MODEL`).
 
 ### Option D: any OpenAI-compatible server (LM Studio, OpenRouter free models, vLLM)
 
