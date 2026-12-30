@@ -26,6 +26,7 @@ echo "================================================================"
 echo "  Naukri Agent is starting"
 echo "  Open:          http://localhost:${DASHBOARD_HOST_PORT:-8742}"
 echo "  Access token:  $API_TOKEN"
+echo "  Signed-in link: http://localhost:${DASHBOARD_HOST_PORT:-8742}/#token=$API_TOKEN"
 if [ "${VNC:-0}" = "1" ]; then echo "  Live browser:  http://localhost:${VNC_HOST_PORT:-6080}/vnc.html?autoconnect=1&resize=scale"; fi
 echo "================================================================"
 echo

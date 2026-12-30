@@ -19,10 +19,8 @@ services:
     restart: unless-stopped
     environment:
       API_TOKEN: ${API_TOKEN:-}               # empty = generated once and kept in the data volume
-      VNC_PASSWORD: ${VNC_PASSWORD:-}         # protects the live browser view
-      NA_BROWSER__REMOTE_URL: ${BROWSER_REMOTE_URL:-}   # start-container sets this: the Chromium window then opens on YOUR desktop instead of inside the container
+      NA_BROWSER__REMOTE_URL: ${BROWSER_REMOTE_URL:-http://host.docker.internal:9222}   # start-container sets this: the Chromium window then opens on YOUR desktop instead of inside the container
       DASHBOARD_HOST_PORT: ${DASHBOARD_HOST_PORT:-8742}
-      VNC_HOST_PORT: ${VNC_HOST_PORT:-6080}
       NA_LLM__PROVIDER: ${LLM_PROVIDER:-ollama}
       NA_LLM__OLLAMA__BASE_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}   # auto-corrected if Ollama is elsewhere
       NA_LLM__OLLAMA__MODEL: ${OLLAMA_MODEL:-llama3.1:8b}                           # an installed model is used instead if this one is missing
@@ -36,7 +34,6 @@ services:
       - agent-data:/data                      # database, saved sessions, logs, proof screenshots
     ports:
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_HOST_PORT:-8742}:8000"   # web UI + API (use DASHBOARD_BIND=0.0.0.0 to open it to your network)
-      - "${DASHBOARD_BIND:-127.0.0.1}:${VNC_HOST_PORT:-6080}:6080"         # live browser view
     shm_size: "1gb"                           # Chromium needs more than the 64 MB default
 
   ollama:

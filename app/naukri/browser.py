@@ -37,8 +37,34 @@ async def launch_browser(pw, *, headless: bool, args: list[str], slow_mo: int = 
     url = os.environ.get("NA_BROWSER__REMOTE_URL", "") if remote_url is None else remote_url
     if not url:
         return await pw.chromium.launch(headless=headless, slow_mo=slow_mo, args=args)
+    if url.startswith(("http://", "https://")):  # the user's own Chrome started with --remote-debugging-port (Docker Hub image flow)
+        return await _connect_cdp(pw, url)
     opts = {"headless": headless, "slowMo": slow_mo, "args": [a for a in args if a != "--no-sandbox"]}  # a sandbox flag is only for containers
     return await pw.chromium.connect(url, headers={"x-playwright-launch-options": json.dumps(opts)}, timeout=30000)
+
+
+async def _connect_cdp(pw, url: str):  # noqa: ANN001, ANN201
+    """Attach to Chrome/Chromium running on the user's computer. Chrome refuses DevTools requests whose Host header is a name other than
+    localhost, so a name like host.docker.internal is resolved to its IP first."""
+    import socket
+    from urllib.parse import urlsplit
+
+    u = urlsplit(url)
+    host = u.hostname or "localhost"
+    try:
+        ip = socket.gethostbyname(host)
+    except OSError:
+        ip = host
+    target = f"{u.scheme}://{ip}:{u.port or 9222}"
+    last: Exception | None = None
+    for attempt in range(3):  # Chrome occasionally rejects the first attach right after it starts or after another client disconnected
+        try:
+            return await pw.chromium.connect_over_cdp(target, timeout=30000)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            await asyncio.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"cannot reach Chrome on your computer at {url} ({last}). Start Chrome with --remote-debugging-port=9222 --enable-automation "
+                       "and --user-data-dir=<a folder> first (see the start instructions). If it is already running, quit it completely and start it again.") from last
 
 
 class NaukriSession:

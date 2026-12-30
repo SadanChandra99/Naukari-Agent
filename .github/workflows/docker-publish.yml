@@ -1,6 +1,7 @@
-# Builds the all-in-one image (backend + web UI + Chromium + live-view) for amd64 AND arm64 and publishes it to GitHub Container Registry:
-#   ghcr.io/<owner>/<repo>:latest (default branch), :<branch-name> (EVERY branch, e.g. :feature-x), :X.Y.Z (v* tags), :sha-<commit>.
-# Users then only need:  docker compose up -d      (a specific branch:  AGENT_IMAGE=ghcr.io/<owner>/<repo>:<branch-name> docker compose up -d)
+# Builds the image (backend + web UI; the browser is the user's own Chrome) for amd64 AND arm64 and publishes it to Docker Hub.
+# Needs repo secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (a Docker Hub access token). Tags:
+#   <user>/naukri-agent:latest (default branch), :<branch-name> (EVERY branch, e.g. :feature-x), :X.Y.Z (v* tags), :sha-<commit>.
+# Users then only need:  docker compose up -d      (a specific branch:  AGENT_IMAGE=<user>/naukri-agent:<branch-name> docker compose up -d)
 name: docker-publish
 on:
   push:
@@ -14,7 +15,6 @@ concurrency:                      # a newer push to the same branch replaces the
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   image:
@@ -25,13 +25,12 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/naukri-agent
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=branch
