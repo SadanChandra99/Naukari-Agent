@@ -55,6 +55,21 @@ class Matcher:
     def __init__(self, llm: LLMProvider | None = None, context: str = "") -> None:
         self.llm, self.context = llm, context
 
+    @staticmethod
+    def preference_conflict(job: JobPosting, cfg: SearchCfg) -> str:
+        """Only the user's own exclusion rules (companies, keywords): used to drop an already-queued job after the user changed them mid-run."""
+        text, comp = norm(f"{job.title} {job.description}"), norm(job.company)
+        black = [norm(c) for c in cfg.company_blacklist]
+        white = [norm(c) for c in cfg.company_whitelist]
+        if comp and any(b and (contains_term(comp, b) or contains_term(b, comp)) for b in black):
+            return f"company blacklisted ({job.company})"
+        if cfg.whitelist_only and white and comp and not any(contains_term(comp, w) or contains_term(w, comp) for w in white):
+            return "company not in whitelist"
+        for kw in cfg.exclude_keywords:
+            if contains_term(text, norm(kw)):
+                return f"exclude keyword '{kw}'"
+        return ""
+
     # ---- hard filters ------------------------------------------------------ #
     def hard_filters(self, job: JobPosting, data: ProfileData, cfg: SearchCfg) -> str:
         """Return a rejection reason, or '' if the job passes every filter."""

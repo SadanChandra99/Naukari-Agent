@@ -12,6 +12,7 @@ names the environment variable to read them from.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 from pathlib import Path
@@ -192,7 +193,7 @@ def _groq() -> ProviderCfg:
 
 
 def _gemini() -> ProviderCfg:
-    return ProviderCfg(base_url="https://generativelanguage.googleapis.com", model="gemini-2.5-flash",
+    return ProviderCfg(base_url="https://generativelanguage.googleapis.com", model="gemini-flash-latest",
                        api_key_env="GEMINI_API_KEY")
 
 
@@ -566,6 +567,26 @@ class Settings(_Base):
     def effective_search(self, profile: ProfileCfg) -> SearchCfg:
         merged = deep_merge(self.search.model_dump(), profile.search)
         return SearchCfg(**merged)
+
+    def live(self, profile: ProfileCfg, data: ProfileData | None = None) -> tuple[ProfileCfg, ProfileData, SearchCfg]:
+        """The user's CURRENT saved preferences (CTC, notice period, excluded companies, limits ...). Long runs call this before every job, so a
+        change saved in the web UI applies to the very next job without restarting. If the files are mid-write or invalid, the previous values stay."""
+        cur = next((p for p in self.profiles if p.name == profile.name), profile)
+        try:
+            fresh = self.load_profile_data(cur)
+        except Exception:  # noqa: BLE001 - keep working with what we had
+            fresh = data
+        if fresh is None:
+            fresh = self.load_profile_data(cur)
+        try:
+            cfg = self.effective_search(cur)
+        except Exception:  # noqa: BLE001
+            cfg = self.effective_search(profile)
+        if data is not None:
+            changed = sorted(k for k, v in fresh.model_dump().items() if v != data.model_dump().get(k))
+            if changed:
+                logging.getLogger(__name__).info("preferences reloaded", extra={"ctx": {"profile": cur.name, "changed": changed}})
+        return cur, fresh, cfg
 
     def effective_update(self, profile: ProfileCfg) -> ProfileUpdateCfg:
         return ProfileUpdateCfg(**deep_merge(self.profile_update.model_dump(), profile.profile_update))

@@ -317,7 +317,8 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     async def update_profile(name: str, params: ProfileParams) -> dict:
         n = need(name)
         store.update(n, params)
-        manager.refresh_settings()  # takes effect on the next run, no restart
+        manager.refresh_settings()  # takes effect immediately, also for a run in progress (its next job), no restart
+        repo.cache_clear(n)  # learned answers may contain the old values
         return card(n)
 
     @prot.delete("/profiles/{name}")

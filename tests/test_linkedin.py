@@ -53,7 +53,10 @@ def make(tmp_path: Path, **search):
     resume.write_bytes(b"%PDF-1.3 test")
     (folder / "profile_data.yaml").write_text(  # hermetic: never depend on a user folder in the checkout
         "name: Test User\nemail: t@example.com\nphone: '9999999999'\ntotal_experience_years: 5\nlocation: Bengaluru\n"
-        "current_company: Acme\ncurrent_role: Engineer\nskills: [{name: Python, years: 5}]\n")
+        "current_company: Acme\ncurrent_role: Senior Software Engineer\ncurrent_ctc_lpa: 18\nexpected_ctc_lpa: 24\nnotice_period_days: 30\n"
+        "preferred_locations: [Hyderabad, Pune]\nwilling_to_relocate: true\n"
+        "skills: [{name: Python, years: 5}, {name: FastAPI, years: 3}, {name: AWS, years: 3}, {name: Docker, years: 2.5}, {name: Machine Learning, years: 0}]\n"
+        "education: [{degree: B.Tech, field: Computer Science}]\ncustom_answers: [{match: authorized to work, answer: 'Yes'}]\n")
     prof = ProfileCfg(name="me", folder=str(folder), resume_path=str(resume), profile_data_path=str(folder / "profile_data.yaml"),
                       search={"li_enabled": True, "keywords": ["Python Developer"], "locations": ["Bengaluru"],
                               "delay_between_applications_seconds": [0, 0], "min_match_score": 70, **search})

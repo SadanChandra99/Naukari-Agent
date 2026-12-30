@@ -265,6 +265,7 @@ class Agent:
     async def _evaluate_new(self, page, profile: ProfileCfg, data: ProfileData, cfg: SearchCfg, new: list[JobPosting]) -> dict[str, int]:
         out = dict(queued=0, skipped=0, external=0)
         for job in new:
+            profile, data, cfg = self.s.live(profile, data)  # latest saved preferences for every job
             try:
                 await self.searcher.fetch_details(page, job)
             except PageLoadError as e:  # not recorded -> re-discovered and retried on the next search
@@ -326,6 +327,15 @@ class Agent:
         for row in queue:
             job = JobPosting(**{k: v for k, v in row["data"].items() if k in JobPosting.__dataclass_fields__})
             tag = f"{job.title} @ {job.company} (score {row['score']})"
+            profile, data, cfg = self.s.live(profile, data)  # preferences saved in the UI while this run is going apply to THIS job
+            if (why := self.matcher.preference_conflict(job, cfg)):
+                self.repo.set_job_status(profile.name, job.job_id, m.SKIPPED, f"{why} (your preferences changed)")
+                lines.append(f"[skipped] {tag} - {why}")
+                continue
+            if (cfg.max_applications_per_run and applied >= cfg.max_applications_per_run) or (
+                    cfg.max_applications_per_day and self.repo.count_applied_today(profile.name) >= cfg.max_applications_per_day):
+                lines.append("[stopped] a lower application limit was saved during this run")
+                break
             result = await (self._applier_var.get() or self.applier).apply(session.page, job, data, profile.name, profile.resume_path, cfg.apply_on_company_site,
                                               cfg.external_exclude_companies)
             self.repo.set_job_status(profile.name, job.job_id, result.status, result.reason)
