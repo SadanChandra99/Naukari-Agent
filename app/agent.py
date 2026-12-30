@@ -19,7 +19,7 @@ from app.context import load_context
 from app.config import ProfileCfg, ProfileData, SearchCfg, Settings
 from app.db import models as m
 from app.db.repository import Repository
-from app.errors import BlockedError, ChallengeRequired, CircuitOpen, ConfigError, PageLoadError
+from app.errors import BlockedError, BrowserUnavailable, ChallengeRequired, CircuitOpen, ConfigError, PageLoadError
 from app.jobs import JobPosting
 from app.linkedin.runner import LinkedInRunner
 from app.linkedin.session import LinkedInSession
@@ -97,6 +97,9 @@ class Agent:
             return self._failed(pname, kind, f"challenge: {e}")
         except ConfigError as e:
             return self._failed(pname, kind, f"config: {e}")
+        except BrowserUnavailable as e:  # our own setup problem (Chrome not running ...): never counts toward the circuit breaker
+            await self.notifier.notify("error", f"Browser not available ({kind}, {pname})", str(e))
+            return self._failed(pname, kind, f"browser: {e}")
         except Exception as e:  # noqa: BLE001 - global error handler
             log.exception("run failed", extra={"ctx": {"profile": pname, "kind": kind}})
             if breaker.record_failure(f"{type(e).__name__}: {e}"):

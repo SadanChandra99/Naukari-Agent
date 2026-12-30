@@ -30,6 +30,11 @@ class PageLoadError(AgentError):
     """A Naukri page kept showing 'Oops! Something went wrong' even after reloads / alternate URLs."""
 
 
+class BrowserUnavailable(AgentError):
+    """The browser could not be started or reached (Chrome not running, Chromium missing ...). Our own setup problem, NOT a block by the
+    site, so it never counts toward the circuit breaker and is never retried as if the site were at fault."""
+
+
 class CircuitOpen(AgentError):
     """Circuit breaker is open; runs are suspended."""
 

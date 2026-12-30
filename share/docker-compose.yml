@@ -7,6 +7,7 @@ services:
   agent:
     image: ${AGENT_IMAGE:-DOCKERHUB_USER/naukri-agent:latest}
     restart: unless-stopped
+    stop_grace_period: 60s                    # on stop/down the agent first stops its runs and closes its browser windows (up to 45s), then exits
     environment:
       NA_BROWSER__REMOTE_URL: http://host.docker.internal:9222   # Chrome on YOUR computer
       NA_LLM__PROVIDER: ${LLM_PROVIDER:-ollama}

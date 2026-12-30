@@ -39,6 +39,6 @@ def test_transient_refusal_is_retried() -> None:
 
 def test_persistent_refusal_gives_the_start_instructions() -> None:
     pw = _PW(fail_times=99)
-    with pytest.raises(RuntimeError, match="remote-debugging-port=9222"):
+    with pytest.raises(browser.BrowserUnavailable, match="remote-debugging-port=9222"):
         asyncio.run(browser._connect_cdp(pw, "http://127.0.0.1:9222"))
     assert pw.chromium.calls == 3

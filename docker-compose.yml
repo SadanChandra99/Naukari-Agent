@@ -17,6 +17,7 @@ services:
     image: ${AGENT_IMAGE:-ghcr.io/sadanchandra99/naukari-agent:latest}
     build: .                                  # `docker compose up -d --build` builds it from this folder instead of pulling
     restart: unless-stopped
+    stop_grace_period: 60s                    # on stop/down the agent first stops its runs and closes its browser windows (up to 45s), then exits
     environment:
       API_TOKEN: ${API_TOKEN:-}               # empty = generated once and kept in the data volume
       NA_BROWSER__REMOTE_URL: ${BROWSER_REMOTE_URL:-http://host.docker.internal:9222}   # start-container sets this: the Chromium window then opens on YOUR desktop instead of inside the container

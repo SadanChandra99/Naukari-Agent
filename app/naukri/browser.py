@@ -13,7 +13,7 @@ from pathlib import Path
 from playwright.async_api import Locator, Page, async_playwright
 
 from app.config import BrowserCfg, ProfileCfg, Settings
-from app.errors import BlockedError, PageLoadError
+from app.errors import BlockedError, BrowserUnavailable, PageLoadError
 from app.naukri.selectors import sel
 from app.util import human_sleep
 
@@ -31,6 +31,16 @@ window.chrome = window.chrome || {runtime: {}};
 
 
 async def launch_browser(pw, *, headless: bool, args: list[str], slow_mo: int = 0, remote_url: str | None = None):  # noqa: ANN001, ANN201
+    """Start / attach to the browser. Any failure becomes BrowserUnavailable (a setup problem, never counted as a site block)."""
+    try:
+        return await _launch_browser(pw, headless=headless, args=args, slow_mo=slow_mo, remote_url=remote_url)
+    except BrowserUnavailable:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise BrowserUnavailable(f"the browser could not be started: {str(e).split('Call log')[0].strip()[:300]}") from e
+
+
+async def _launch_browser(pw, *, headless: bool, args: list[str], slow_mo: int = 0, remote_url: str | None = None):  # noqa: ANN001, ANN201
     """Start Chromium here, or - when `browser.remote_url` is set (NA_BROWSER__REMOTE_URL) - drive a Chromium window on the user's own
     computer through a Playwright browser server (the backend can then run in a container and still show the real window on the desktop).
     Files the agent uploads (the resume) are streamed to that computer by Playwright, so the container's paths work unchanged."""
@@ -63,7 +73,7 @@ async def _connect_cdp(pw, url: str):  # noqa: ANN001, ANN201
         except Exception as e:  # noqa: BLE001
             last = e
             await asyncio.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"cannot reach Chrome on your computer at {url} ({last}). Start Chrome with --remote-debugging-port=9222 --enable-automation "
+    raise BrowserUnavailable(f"cannot reach Chrome on your computer at {url} ({last}). Start Chrome with --remote-debugging-port=9222 --enable-automation "
                        "and --user-data-dir=<a folder> first (see the start instructions). If it is already running, quit it completely and start it again.") from last
 
 
@@ -80,7 +90,11 @@ class NaukriSession:
         args = ["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"]
         if self.settings.app_env == "cloud" or os.environ.get("CONTAINER") == "1":
             args.append("--no-sandbox")
-        self.browser = await launch_browser(self._pw, headless=self.cfg.headless, slow_mo=self.cfg.slow_mo_ms, args=args, remote_url=self.cfg.remote_url)
+        try:
+            self.browser = await launch_browser(self._pw, headless=self.cfg.headless, slow_mo=self.cfg.slow_mo_ms, args=args, remote_url=self.cfg.remote_url)
+        except BaseException:
+            await self._pw.stop()  # no browser: do not leave the Playwright driver process behind
+            raise
         self.context = await self.browser.new_context(
             storage_state=str(self.state_path) if self.state_path.exists() else None,
             user_agent=self.cfg.user_agent or DEFAULT_UA,
@@ -142,9 +156,9 @@ class NaukriSession:
         # The browser may already be gone (its window was closed, it crashed, the run was stopped): closing it again must never fail the run.
         for step in (self.context.close, self.browser.close, self._pw.stop):
             try:
-                await step()
+                await asyncio.wait_for(step(), timeout=8)  # a vanished browser must not hang the shutdown
             except Exception as e:  # noqa: BLE001
-                log.info("browser cleanup: %s", str(e)[:90])
+                log.info("browser cleanup: %s", str(e)[:90] or type(e).__name__)
 
 
 # --------------------------------------------------------------------------- #
