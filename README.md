@@ -18,6 +18,8 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 
 ## Run it from the start (any machine)
 
+**Owner's guide, step by step: run natively, run in a Podman/Docker container, redeploy after a change, build and publish a new image, and share it with others: [docs/RUN_AND_SHARE.md](docs/RUN_AND_SHARE.md).**
+
 **New here? Read [GETTING_STARTED.md](GETTING_STARTED.md): a short step-by-step for Windows and macOS.**
 
 ### 1. Get the latest code
