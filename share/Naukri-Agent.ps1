@@ -44,6 +44,13 @@ foreach ($a in $args) {
 
 function Say($m) { Write-Host $m }
 function Fail($m) { throw $m }
+# Run a program (docker/podman) without PowerShell 5.1 turning anything it writes to stderr into a terminating error: with
+# $ErrorActionPreference='Stop', a harmless engine warning (e.g. "WARNING: No blkio throttle.read_bps_device support in windows")
+# would abort the launcher. Real failures are still caught through $LASTEXITCODE.
+function Native {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $args[0] @($args | Select-Object -Skip 1) } finally { $ErrorActionPreference = $old }
+}
 function Ask-Yes($q) {
     if ($Yes) { return $true }
     if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
@@ -72,7 +79,7 @@ function Free-Port($first) {
 
 # ---------------------------------------------------------------- container engine (Docker or Podman)
 $script:Engine = $null
-function Engine-Works($e) { if (-not (Have $e)) { return $false }; & $e info *> $null; return ($LASTEXITCODE -eq 0) }
+function Engine-Works($e) { if (-not (Have $e)) { return $false }; Native $e info *> $null; return ($LASTEXITCODE -eq 0) }
 function Ensure-Engine {
     if ($env:NAUKRI_ENGINE) {
         if (-not (Engine-Works $env:NAUKRI_ENGINE)) { Fail "the container engine '$($env:NAUKRI_ENGINE)' is not installed or not running" }
@@ -88,12 +95,12 @@ function Ensure-Engine {
         }
     }
     if (Have 'podman') {
-        $has = (& podman machine list --format '{{.Name}}' 2>$null)
+        $has = (Native podman machine list --format '{{.Name}}' 2>$null)
         if (-not $has) {
-            if (Ask-Yes 'Podman needs a one-time setup (downloads about 1 GB). Do it now?') { & podman machine init } else { Fail 'Podman is not set up: run  podman machine init' }
+            if (Ask-Yes 'Podman needs a one-time setup (downloads about 1 GB). Do it now?') { Native podman machine init } else { Fail 'Podman is not set up: run  podman machine init' }
         }
         Say 'Starting Podman...'
-        & podman machine start *> $null
+        Native podman machine start *> $null
         if (Engine-Works 'podman') { $script:Engine = 'podman'; return }
     }
     if (-not (Have 'docker') -and -not (Have 'podman')) {
@@ -111,9 +118,9 @@ function Self-Install {
     if ($PSCommandPath -and (Test-Path $PSCommandPath)) { return $false }
     New-Item -ItemType Directory -Force -Path $HomeDir | Out-Null
     Say "Installing the launcher into $HomeDir ..."
-    & $script:Engine image inspect $Image *> $null
-    if ($LASTEXITCODE -ne 0) { & $script:Engine pull $Image | Out-Null; if ($LASTEXITCODE -ne 0) { Fail "could not download $Image (check your internet connection, and that the image is public)" } }
-    $text = (& $script:Engine run --rm $Image host-launcher-ps1) -join "`n"
+    Native $script:Engine image inspect $Image *> $null
+    if ($LASTEXITCODE -ne 0) { Native $script:Engine pull $Image | Out-Null; if ($LASTEXITCODE -ne 0) { Fail "could not download $Image (check your internet connection, and that the image is public)" } }
+    $text = (Native $script:Engine run --rm $Image host-launcher-ps1) -join "`n"
     if (-not $text) { Fail 'could not copy the launcher out of the image' }
     $ps1 = Join-Path $HomeDir 'naukri-agent.ps1'
     [IO.File]::WriteAllText($ps1, $text, (New-Object Text.UTF8Encoding $true))
@@ -185,22 +192,22 @@ function Stop-Chromium {
 }
 
 # ---------------------------------------------------------------- container
-function Container-Running { $r = (& $script:Engine inspect -f '{{.State.Running}}' $Container 2>$null); return ($r -eq 'true') }
-function Container-Exists { & $script:Engine inspect $Container *> $null; return ($LASTEXITCODE -eq 0) }
+function Container-Running { $r = (Native $script:Engine inspect -f '{{.State.Running}}' $Container 2>$null); return ($r -eq 'true') }
+function Container-Exists { Native $script:Engine inspect $Container *> $null; return ($LASTEXITCODE -eq 0) }
 function Dash-Up($port) { try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/v1/health" -UseBasicParsing -TimeoutSec 3 | Out-Null; return $true } catch { return $false } }
-function Read-Token { try { return ((& $script:Engine exec $Container cat /data/api_token 2>$null) -join '').Trim() } catch { return '' } }
+function Read-Token { try { return ((Native $script:Engine exec $Container cat /data/api_token 2>$null) -join '').Trim() } catch { return '' } }
 
 function Start-Container {
     $port = State-Get 'dash_port'
     if ((Container-Running) -and $port -and (Dash-Up $port)) { Say 'The agent is already running.'; $script:DashPort = $port; return }
-    if (Container-Exists) { & $script:Engine rm -f $Container *> $null }
+    if (Container-Exists) { Native $script:Engine rm -f $Container *> $null }
     $first = if ($env:NAUKRI_DASHBOARD_PORT) { $env:NAUKRI_DASHBOARD_PORT } elseif ($port) { $port } else { $DefaultDashPort }
     $script:DashPort = Free-Port $first; Set-State 'dash_port' $script:DashPort
-    & $script:Engine image inspect $Image *> $null
-    if ($LASTEXITCODE -ne 0) { Say 'Downloading the agent (one time)...'; & $script:Engine pull $Image | Out-Null; if ($LASTEXITCODE -ne 0) { Fail "could not download $Image" } }
+    Native $script:Engine image inspect $Image *> $null
+    if ($LASTEXITCODE -ne 0) { Say 'Downloading the agent (one time)...'; Native $script:Engine pull $Image | Out-Null; if ($LASTEXITCODE -ne 0) { Fail "could not download $Image" } }
     $envArgs = @(); $envFile = Join-Path $HomeDir '.env'; if (Test-Path $envFile) { $envArgs = @('--env-file', $envFile) }
     Say 'Starting the agent...'
-    & $script:Engine run -d --name $Container --restart unless-stopped --stop-timeout 60 @envArgs `
+    Native $script:Engine run -d --name $Container --restart unless-stopped --stop-timeout 60 @envArgs `
         -p "127.0.0.1:$($script:DashPort):8000" --add-host host.docker.internal:host-gateway `
         -e "DASHBOARD_HOST_PORT=$($script:DashPort)" -e "NA_BROWSER__REMOTE_URL=http://host.docker.internal:$($script:CdpPort)" `
         -v "${ConfigVolume}:/app/config" -v "${DataVolume}:/data" $Image | Out-Null
@@ -234,14 +241,14 @@ function Cmd-Stop {
         }
     }
     Stop-Chromium
-    if (Container-Exists) { Say 'Stopping the agent...'; & $script:Engine stop -t 60 $Container *> $null; & $script:Engine rm -f $Container *> $null }
+    if (Container-Exists) { Say 'Stopping the agent...'; Native $script:Engine stop -t 60 $Container *> $null; Native $script:Engine rm -f $Container *> $null }
     Say 'Stopped. Your data is kept. Start again with:  naukri-agent'
 }
 function Cmd-Update {
     Ensure-Engine
     Say 'Getting the newest version...'
-    & $script:Engine pull $Image | Out-Null; if ($LASTEXITCODE -ne 0) { Fail "could not download $Image" }
-    $text = (& $script:Engine run --rm $Image host-launcher-ps1 2>$null) -join "`n"
+    Native $script:Engine pull $Image | Out-Null; if ($LASTEXITCODE -ne 0) { Fail "could not download $Image" }
+    $text = (Native $script:Engine run --rm $Image host-launcher-ps1 2>$null) -join "`n"
     if ($text) { [IO.File]::WriteAllText((Join-Path $HomeDir 'naukri-agent.ps1'), $text, (New-Object Text.UTF8Encoding $true)) }
     if (Container-Exists) { Cmd-Stop }
     Cmd-Start
@@ -260,9 +267,9 @@ function Cmd-Uninstall {
     if (-not (Ask-Yes 'Stop the agent and remove it from this computer?')) { Fail 'nothing was removed' }
     Cmd-Stop
     if (Ask-Yes 'Also DELETE your data (users, CVs, logins, history)? This cannot be undone.') {
-        & $script:Engine volume rm -f $DataVolume $ConfigVolume *> $null; Say 'Your data was deleted.'
+        Native $script:Engine volume rm -f $DataVolume $ConfigVolume *> $null; Say 'Your data was deleted.'
     } else { Say "Your data was kept (volumes $DataVolume and $ConfigVolume)." }
-    & $script:Engine rmi $Image *> $null
+    Native $script:Engine rmi $Image *> $null
     $desktop = [Environment]::GetFolderPath('Desktop'); if ($desktop) { Remove-Item (Join-Path $desktop 'Naukri Agent.cmd') -Force -ErrorAction SilentlyContinue }
     foreach ($n in 'chromium', 'chromium-profile', 'tmp', 'state.json', 'naukri-agent.ps1', 'naukri-agent.cmd') { Remove-Item (Join-Path $HomeDir $n) -Recurse -Force -ErrorAction SilentlyContinue }
     Say 'Removed.'
