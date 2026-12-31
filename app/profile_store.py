@@ -56,6 +56,7 @@ class ProfileParams(BaseModel):
     gender: str | None = F("prefer not to say", "Gender (only if a form needs it)", "Company-site applications", "profile", max_length=30)
     date_of_birth: str | None = F("never invented", "Date of birth (YYYY-MM-DD)", "Company-site applications", "profile", "Needed only by forms that require it; those forms stop for review if empty.", max_length=10)
     external_create_accounts: bool | None = F(True, "Create / use accounts on company sites", "Company-site applications", "search", "Needed by sites that make you register before applying. The password is generated and kept on this computer.")
+    external_mode: str | None = F("hybrid", "How company-site forms are filled", "Company-site applications", "search", "Type one of: hybrid (built-in filler first, the AI agent only when it gets stuck), agent (the AI agent first), rules (built-in filler only, no AI). The AI agent uses your configured AI model.", pattern=r"^(rules|agent|hybrid)$")
     # --- search ---
     keywords: list[str] | None = F([], "Job titles / keywords", "What to apply for", "search", "The job titles to search for, e.g. the role you want next. Taken from your CV; edit freely.", max_length=15)
     locations: list[str] | None = F([], "Search locations (first = primary)", "Where to apply", "search", max_length=10)
@@ -232,7 +233,7 @@ class ProfileStore:
         for k in ("keywords", "locations", "experience_min", "experience_max", "salary_min_lpa", "min_match_score", "exclude_keywords",
                   "company_blacklist", "company_whitelist", "whitelist_only", "li_enabled", "li_keywords", "li_locations", "li_work_modes",
                   "li_experience_levels", "li_easy_apply", "li_external_apply", "li_create_accounts", "li_skip_sites", "li_titles_per_run", "li_max_applications_per_day", "li_max_applications_per_run",
-                  "apply_on_company_site", "external_create_accounts", "max_applications_per_day", "max_applications_per_run"):
+                  "apply_on_company_site", "external_create_accounts", "external_mode", "max_applications_per_day", "max_applications_per_run"):
             values[k] = search.get(k, getattr(base, k, None))
         pu = ov.get("profile_update") or {}
         values["refresh_every_minutes"] = pu.get("refresh_every_minutes", ProfileUpdateCfg().refresh_every_minutes)
@@ -300,11 +301,48 @@ class ProfileStore:
         env.write_text("\n".join([*keep, f"{pre}_EMAIL={email}", f"{pre}_PASSWORD={_quote(password)}"]) + "\n", encoding="utf-8")
         env.chmod(0o600)
 
+    # ---- company-site account details + Gmail address (the same per-user .env share/.env.example describes) ---------- #
+    def account_settings(self, name: str) -> dict:
+        """What this user's own .env holds for company-site accounts. Passwords are never returned, only whether one is set; `sources` says where
+        the value in use comes from (the user's file, the shared share/.env, or the environment)."""
+        from app.user_env import UserEnv
+        folder = self.folder(name)
+        env = dotenv_values(folder / ".env") if (folder / ".env").exists() else {}
+        ue = UserEnv(folder)
+        return {"values": {k: env.get(k) or "" for k in ACCOUNT_PLAIN},
+                "secrets": {k: bool(ue.get(k)) for k in ACCOUNT_SECRET},
+                "sources": {k: ue.source(k) for k in (*ACCOUNT_PLAIN, *ACCOUNT_SECRET)}}
+
+    def set_account_settings(self, name: str, values: dict[str, str], secrets: dict[str, str], clear: list[str]) -> None:
+        """Merge into the user's private .env (chmod 600), leaving every other line (the Naukri / LinkedIn logins) untouched.
+        A plain value that is empty removes the line (back to share/.env or the default); a secret that is empty keeps what is saved."""
+        for k in [*values, *secrets, *clear]:
+            if k not in (*ACCOUNT_PLAIN, *ACCOUNT_SECRET):
+                raise ConfigError(f"unknown setting '{k}'")
+        for v in [*values.values(), *secrets.values()]:
+            if "\n" in v or "\r" in v or len(v) > 200:
+                raise ConfigError("values must be single-line and under 200 characters")
+        for k in ("SITE_ACCOUNT_EMAIL", "GMAIL_ADDRESS"):
+            if values.get(k) and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", values[k].strip()):
+                raise ConfigError(f"{k} must be an email address")
+        env = self.folder(name) / ".env"
+        lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
+        drop = {k for k, v in values.items() if not v.strip()} | set(clear) | {k for k, v in secrets.items() if v.strip()} | {k for k, v in values.items() if v.strip()}
+        keep = [ln for ln in lines if ln.strip() and ln.split("=", 1)[0].strip() not in drop]
+        keep += [f"{k}={v.strip()}" for k, v in values.items() if v.strip()]
+        keep += [f"{k}={_quote(v.strip())}" for k, v in secrets.items() if v.strip()]
+        env.write_text("\n".join(keep) + "\n", encoding="utf-8")
+        env.chmod(0o600)
+
     def credentials_status(self, name: str) -> dict[str, bool]:
         env = self.folder(name) / ".env"
         v = dotenv_values(env) if env.exists() else {}
         return {"email_set": bool(v.get("NAUKRI_EMAIL")), "password_set": bool(v.get("NAUKRI_PASSWORD")),
                 "linkedin_email_set": bool(v.get("LINKEDIN_EMAIL")), "linkedin_password_set": bool(v.get("LINKEDIN_PASSWORD"))}
+
+
+ACCOUNT_PLAIN = ("SITE_ACCOUNT_EMAIL", "SITE_ACCOUNT_USERNAME", "SITE_ACCOUNT_PHONE", "GMAIL_ADDRESS")
+ACCOUNT_SECRET = ("SITE_ACCOUNT_PASSWORD", "GMAIL_APP_PASSWORD")
 
 
 def _quote(v: str) -> str:

@@ -33,6 +33,7 @@ from app.onboarding.cv_extract import extract_cv
 from app.onboarding.watcher import Onboarder
 from app.optimizer.plan import apply_plan, load_plan
 from app.profile_store import ProfileParams, ProfileStore, params_schema, safe_name, set_field
+from app.runtime.activity import TRACKER
 from app.runtime.events import EventBus
 from app.runtime.manager import RunManager, RunRejected
 from app.runtime.why import explain
@@ -54,6 +55,14 @@ class Credentials(BaseModel):
     email: str = Field(min_length=3, max_length=200, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     password: str = Field(min_length=1, max_length=200)
     platform: Literal["naukri", "linkedin"] = "naukri"
+
+
+class AccountSettings(BaseModel):
+    """Company-site account details + the Gmail address, saved in the user's private .env. Secrets are write-only."""
+    model_config = ConfigDict(extra="forbid")
+    values: dict[str, str] = {}
+    secrets: dict[str, str] = {}
+    clear: list[str] = []
 
 
 class StartRuns(BaseModel):
@@ -127,7 +136,7 @@ def selfcheck(settings: Settings) -> list[dict[str, Any]]:
         checks.append({"name": "Claude CLI", "ok": st["mode"] != "missing",
                        "fix": "install Claude Code and run `claude` once to sign in; inside Docker/Podman start the bridge on your computer "
                               "(python scripts/claude_bridge.py) and put its address and token in Settings"})
-    for p in ("groq", "gemini"):
+    for p in ("groq", "gemini", "openai", "anthropic"):
         if prov == p or p in settings.llm.fallback_chain:
             env = getattr(settings.llm, p).api_key_env
             checks.append({"name": f"{p} API key", "ok": bool(os.environ.get(env)), "fix": f"set {env} in .env"})
@@ -144,6 +153,20 @@ class TeachBody(BaseModel):  # module level: FastAPI cannot resolve a model defi
     model_config = ConfigDict(extra="forbid")
     job_id: str | None = None
     url: str | None = None
+
+
+def _gmail_status(folder) -> str:  # noqa: ANN001
+    """not_connected | connected | expired, for either way of reading the mailbox (saved browser session, or Google app password)."""
+    from app.mail import method_for
+    from app.teach.mailbox import _expired_path
+    if not method_for(folder):
+        return "not_connected"
+    return "expired" if _expired_path(folder).exists() else "connected"
+
+
+def _gmail_method(folder) -> str:  # noqa: ANN001
+    from app.mail import method_for
+    return method_for(folder)
 
 
 def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, bus: EventBus, manager: RunManager,
@@ -192,8 +215,11 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         return {"name": name, "display_name": r["display_name"], "status": manager.status_of(name),
                 "status_naukri": manager.status_of(name, "naukri"), "status_linkedin": manager.status_of(name, "linkedin"),
                 "by_platform": by_platform,
-                "why": {p: explain(settings, manager, name, p, by_platform[p]) for p in ("naukri", "linkedin")},
+                "why": (why := {p: explain(settings, manager, name, p, by_platform[p]) for p in ("naukri", "linkedin")}),
+                "now": {p: TRACKER.now(settings, manager, name, p, why[p]) for p in ("naukri", "linkedin")},
+                "today": {p: repo.today_counts(name, p) for p in ("naukri", "linkedin")},
                 "gmail_connected": (store.folder(name) / "gmail_state.json").exists(),
+                "gmail": {"status": _gmail_status(store.folder(name)), "method": _gmail_method(store.folder(name))},
                 "paused": name in scheduler.paused_profiles, "values": r["values"], "defaulted": r["defaulted"],
                 "credentials": store.credentials_status(name), "stats": repo.profile_stats(name)}
 
@@ -227,12 +253,14 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         return {"values": {"llm.provider": settings.llm.provider, "llm.fallback_chain": settings.llm.fallback_chain,
                            "llm.ollama.base_url": settings.llm.ollama.base_url, "llm.ollama.model": settings.llm.ollama.model,
                            "llm.groq.model": settings.llm.groq.model, "llm.gemini.model": settings.llm.gemini.model,
+                           "llm.openai.model": settings.llm.openai.model, "llm.anthropic.model": settings.llm.anthropic.model,
                            "llm.openai_compat.base_url": settings.llm.openai_compat.base_url,
                            "llm.openai_compat.model": settings.llm.openai_compat.model,
                            "llm.claude_cli.command": settings.llm.claude_cli.command, "llm.claude_cli.model": settings.llm.claude_cli.model,
                            "llm.claude_cli.bridge_url": settings.llm.claude_cli.bridge_url,
                            "llm.claude_cli.daily_limit": settings.llm.claude_cli.daily_limit,
                            "llm.claude_cli.max_parallel": settings.llm.claude_cli.max_parallel,
+                           "llm.claude_cli.agent_share": settings.llm.claude_cli.agent_share,
                            "browser.headless": settings.browser.headless, "schedule.timezone": settings.schedule.timezone},
                 "saved": sorted(ui.flat(d)), "secrets": ui.secrets_set(d), "detected_timezone": detect_timezone(),
                 "claude_cli": claude_status(settings.llm.claude_cli, d, settings.schedule.timezone),
@@ -266,8 +294,10 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
             finally:
                 await llm.aclose()
         except Exception as e:  # noqa: BLE001 - shown to the user as text
-            return {"ok": False, "provider": settings.llm.provider, "error": f"{type(e).__name__}: {e}"[:400]}
-        return {"ok": True, "provider": settings.llm.provider, "reply": reply.strip()[:200]}
+            return {"ok": False, "provider": settings.llm.provider, "error": f"{type(e).__name__}: {e}"[:400]}  # noqa: E501
+        from app.ai.claude_cli import status as claude_status
+        return {"ok": True, "provider": settings.llm.provider, "reply": reply.strip()[:200],
+                "claude_cli": claude_status(settings.llm.claude_cli, settings.storage.data_dir, settings.schedule.timezone)}
 
     @prot.delete("/settings/secrets/{name}", status_code=204)
     async def delete_secret(name: str) -> None:
@@ -499,8 +529,53 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
 
     @prot.get("/profiles/{name}/gmail")
     async def gmail_status(name: str) -> dict:
-        from app.teach.mailbox import is_connected
-        return {"connected": is_connected(store.folder(need(name)))}
+        """connected | not_connected | expired (the saved Gmail session was signed out, or the app password was refused), and which way is set up."""
+        folder = store.folder(need(name))
+        method = _gmail_method(folder)
+        return {"connected": method != "", "status": _gmail_status(folder), "method": method}
+
+    @prot.post("/profiles/{name}/test-gmail")
+    async def test_gmail(name: str) -> dict:
+        """Find the newest email of the last day and report only its subject and sender (never the body). Read-only."""
+        from app.mail import MailError, reader_for
+        n = need(name)
+        folder = store.folder(n)
+        method = _gmail_method(folder)
+        if not method:
+            return {"ok": False, "status": "not_connected", "error": "Gmail is not connected: use Connect Gmail, or fill in the Gmail address and app password."}
+        try:
+            if method == "imap":
+                reader = reader_for(folder, None)
+                got = await asyncio.wait_for(reader.latest_summary(), 60)
+            else:
+                from playwright.async_api import async_playwright
+
+                from app.naukri.browser import launch_browser
+                async with async_playwright() as pw:
+                    browser = await launch_browser(pw, headless=settings.browser.headless, args=["--disable-blink-features=AutomationControlled"])
+                    try:
+                        got = await asyncio.wait_for(reader_for(folder, browser).latest_summary(), 90)
+                    finally:
+                        await browser.close()
+        except MailError as e:
+            return {"ok": False, "status": _gmail_status(folder), "error": str(e)[:300]}
+        except Exception as e:  # noqa: BLE001 - shown to the user as text
+            return {"ok": False, "status": _gmail_status(folder), "error": f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:300]}
+        return {"ok": True, "status": _gmail_status(folder), "latest": got, "method": method,
+                "message": "Gmail can be read." + ("" if got else " (No email in the last day, but the mailbox opened fine.)")}
+
+    @prot.get("/profiles/{name}/accounts")
+    async def get_accounts(name: str) -> dict:
+        return store.account_settings(need(name))
+
+    @prot.put("/profiles/{name}/accounts")
+    async def put_accounts(name: str, body: AccountSettings) -> dict:
+        n = need(name)
+        try:
+            store.set_account_settings(n, body.values, body.secrets, body.clear)
+        except ConfigError as e:
+            raise HTTPException(422, str(e)) from e
+        return store.account_settings(n)
 
     # ---- "Needs your input": questions the agent would not guess ---------------------------------- #
     @prot.get("/questions")
@@ -615,7 +690,9 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     # ---- data -------------------------------------------------------------------------------- #
     @prot.get("/jobs")
     async def jobs(profile: str | None = None, status: str | None = None, platform: Literal["naukri", "linkedin"] | None = None,
-                   limit: int = Query(200, ge=1, le=2000)) -> list[dict]:
+                   limit: int = Query(200, ge=1, le=2000), reason_code: str | None = None, q: str = "", offset: int = Query(0, ge=0)) -> list[dict]:
+        if reason_code or q or offset:
+            return repo.search_jobs(profile, platform, status, reason_code, q, None, limit, offset)["jobs"]
         return repo.list_jobs(profile, status, limit, platform)
 
     @prot.get("/jobs.csv")
@@ -660,6 +737,9 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
                 except RuntimeError:  # already closing: nothing left to clean up
                     pass
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    from app.api.dashboard import register as register_dashboard
+    register_dashboard(prot, settings, repo, manager, store, scheduler, need, _gmail_status)
 
     api.include_router(prot)
     app.include_router(api)

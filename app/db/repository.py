@@ -10,6 +10,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.db import models as m
+from app.logging_setup import redact
+from app.runtime.reasons import classify
+
+ACTIVITY_KEEP_DAYS = 14
+ACTIVITY_MAX_ROWS = 20_000
 
 
 class Repository:
@@ -35,6 +40,14 @@ class Repository:
             if version > current:
                 self._conn.executescript(sql)
                 self._conn.execute("INSERT INTO schema_version(v) VALUES(?)", (version,))
+        self._backfill_reason_codes()
+
+    def _backfill_reason_codes(self) -> None:
+        """Rows written before reason codes existed get a code derived from their text (or 'unknown'); runs once per distinct (status, reason)."""
+        for r in self._conn.execute("SELECT DISTINCT status, reason FROM jobs WHERE reason_code=''").fetchall():
+            code, detail = classify(r["status"], r["reason"] or "")
+            self._conn.execute("UPDATE jobs SET reason_code=?, detail=? WHERE reason_code='' AND status=? AND reason IS ?",
+                               (code, detail, r["status"], r["reason"]))
 
     # ---- plumbing --------------------------------------------------------- #
     def _now(self) -> str:
@@ -59,23 +72,36 @@ class Repository:
     def job_exists(self, profile: str, job_id: str) -> bool:
         return bool(self._all("SELECT 1 FROM jobs WHERE profile=? AND job_id=?", (profile, job_id)))
 
-    def add_job(self, profile: str, job: dict[str, Any], status: str, score: float | None, reason: str = "") -> bool:
+    def add_job(self, profile: str, job: dict[str, Any], status: str, score: float | None, reason: str = "",
+                code: str | None = None, detail: str = "") -> bool:
         """Insert a job. Returns False if (profile, job_id) already exists (dedupe). LinkedIn ids are namespaced 'li:<id>',
         so (profile, job_id) is effectively unique per platform."""
         now = self._now()
         platform = job.get("platform") or ("linkedin" if str(job["job_id"]).startswith("li:") else "naukri")
+        auto_code, auto_detail = classify(status, reason)
+        reason = redact(reason or "")
         cur = self._run(
             "INSERT OR IGNORE INTO jobs(profile,job_id,url,title,company,location,score,status,reason,data_json,"
-            "created_at,updated_at,platform) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "created_at,updated_at,platform,reason_code,detail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (profile, job["job_id"], job["url"], job.get("title"), job.get("company"), job.get("location"),
-             score, status, reason, json.dumps(job, default=str), now, now, platform),
+             score, status, reason, json.dumps(job, default=str), now, now, platform, code or auto_code, redact(detail or auto_detail)),
         )
+        if cur.rowcount == 1 and status != m.QUEUED:
+            self.log_activity(profile, platform, "job", f"{status}: {job.get('title') or ''} @ {job.get('company') or ''} - {reason}"[:400],
+                              level="INFO", job_id=job["job_id"], reason_code=code or auto_code)
         return cur.rowcount == 1
 
-    def set_job_status(self, profile: str, job_id: str, status: str, reason: str = "") -> None:
+    def set_job_status(self, profile: str, job_id: str, status: str, reason: str = "", code: str | None = None, detail: str = "") -> None:
+        """Record an outcome. The machine-readable reason code is derived from status + text (app.runtime.reasons) unless `code` is given."""
         day = self.today() if status == m.APPLIED else None
-        self._run("UPDATE jobs SET status=?, reason=?, applied_day=COALESCE(?,applied_day), updated_at=? "
-                  "WHERE profile=? AND job_id=?", (status, reason, day, self._now(), profile, job_id))
+        auto_code, auto_detail = classify(status, reason)
+        reason = redact(reason or "")
+        self._run("UPDATE jobs SET status=?, reason=?, reason_code=?, detail=?, applied_day=COALESCE(?,applied_day), updated_at=? "
+                  "WHERE profile=? AND job_id=?", (status, reason, code or auto_code, redact(detail or auto_detail), day, self._now(), profile, job_id))
+        row = self._all("SELECT title, company, platform FROM jobs WHERE profile=? AND job_id=?", (profile, job_id))
+        if row:
+            self.log_activity(profile, row[0]["platform"], "job", f"{status}: {row[0]['title'] or ''} @ {row[0]['company'] or ''} - {reason}"[:400],
+                              job_id=job_id, reason_code=code or auto_code, level="ERROR" if status == m.FAILED else "INFO")
 
     def queued_jobs(self, profile: str, limit: int, platform: str = "naukri") -> list[dict[str, Any]]:
         """Queued jobs of one platform, FRESHEST first (by posted age), ties broken by match score."""
@@ -102,7 +128,8 @@ class Repository:
 
     def list_jobs(self, profile: str | None = None, status: str | None = None, limit: int = 100,
                   platform: str | None = None) -> list[dict[str, Any]]:
-        q, p = "SELECT id,profile,job_id,url,title,company,location,score,status,reason,updated_at,platform FROM jobs WHERE 1=1", []
+        q, p = ("SELECT id,profile,job_id,url,title,company,location,score,status,reason,reason_code,detail,created_at,updated_at,platform "
+                "FROM jobs WHERE 1=1"), []
         if platform:
             q += " AND platform=?"
             p.append(platform)
@@ -245,3 +272,126 @@ class Repository:
     def answered_pending(self, profile: str, job_id: str, cache_key: str) -> dict[str, Any] | None:
         rows = self._all("SELECT * FROM pending_questions WHERE profile=? AND job_id=? AND cache_key=? AND status='answered'", (profile, job_id, cache_key))
         return rows[0] if rows else None
+
+    # ---- dashboard: job board, summary, persisted activity timeline ----------------------------------- #
+    _BOARD = {"applied": ("applied",), "waiting": ("needs_input", "needs_review"), "skipped": ("skipped",), "failed": ("failed",),
+              "company_site": ("external",), "queued": ("queued",)}
+
+    def search_jobs(self, profile: str | None = None, platform: str | None = None, status: str | None = None,
+                    reason_code: str | None = None, q: str = "", since: str | None = None, limit: int = 50, offset: int = 0,
+                    ) -> dict[str, Any]:
+        """Filtered, paginated job list. `status` is a job status or a board tab (applied|waiting|skipped|failed|company_site|queued)."""
+        where, p = ["1=1"], []
+        for col, val in (("profile", profile), ("platform", platform), ("reason_code", reason_code)):
+            if val:
+                where.append(f"{col}=?")
+                p.append(val)
+        if status:
+            sts = self._BOARD.get(status, (status,))
+            where.append(f"status IN ({','.join('?' * len(sts))})")
+            p += list(sts)
+        if q:
+            where.append("(title LIKE ? OR company LIKE ? OR reason LIKE ?)")
+            p += [f"%{q}%"] * 3
+        if since:
+            where.append("updated_at >= ?")
+            p.append(since)
+        cond = " AND ".join(where)
+        total = self._all(f"SELECT COUNT(*) c FROM jobs WHERE {cond}", tuple(p))[0]["c"]
+        rows = self._all("SELECT id,profile,job_id,url,title,company,location,score,status,reason,reason_code,detail,created_at,updated_at,platform "
+                         f"FROM jobs WHERE {cond} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?", (*p, limit, offset))
+        return {"total": total, "jobs": rows}
+
+    def board_counts(self, profile: str | None = None, platform: str | None = None, since: str | None = None) -> dict[str, int]:
+        where, p = ["1=1"], []
+        for col, val in (("profile", profile), ("platform", platform)):
+            if val:
+                where.append(f"{col}=?")
+                p.append(val)
+        if since:
+            where.append("updated_at >= ?")
+            p.append(since)
+        by = {r["status"]: r["c"] for r in self._all(f"SELECT status, COUNT(*) c FROM jobs WHERE {' AND '.join(where)} GROUP BY status", tuple(p))}
+        return {tab: sum(by.get(s, 0) for s in sts) for tab, sts in self._BOARD.items()}
+
+    def reason_counts(self, status: str, profile: str | None = None, platform: str | None = None, since: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
+        where, p = ["status=?"], [status]
+        for col, val in (("profile", profile), ("platform", platform)):
+            if val:
+                where.append(f"{col}=?")
+                p.append(val)
+        if since:
+            where.append("updated_at >= ?")
+            p.append(since)
+        return self._all(f"SELECT reason_code code, COUNT(*) n FROM jobs WHERE {' AND '.join(where)} GROUP BY reason_code ORDER BY n DESC LIMIT ?", (*p, limit))
+
+    def applied_per_day(self, profile: str | None = None, platform: str | None = None, days: int = 7) -> list[dict[str, Any]]:
+        where, p = ["status='applied'", "applied_day >= date(?, ?)"], [self.today(), f"-{days - 1} day"]
+        for col, val in (("profile", profile), ("platform", platform)):
+            if val:
+                where.append(f"{col}=?")
+                p.append(val)
+        have = {r["day"]: r["n"] for r in self._all(f"SELECT applied_day day, COUNT(*) n FROM jobs WHERE {' AND '.join(where)} GROUP BY applied_day", tuple(p))}
+        today = datetime.now(self.tz).date()
+        return [{"day": (d := (today.fromordinal(today.toordinal() - i)).isoformat()), "n": have.get(d, 0)} for i in range(days - 1, -1, -1)]
+
+    def today_counts(self, profile: str, platform: str) -> dict[str, int]:
+        """What happened today on one site, for the card: applied / skipped / failed / waiting for you / early-access interests shared."""
+        day = self.today() + "%"
+        by = {r["status"]: r["c"] for r in self._all("SELECT status, COUNT(*) c FROM jobs WHERE profile=? AND platform=? AND updated_at LIKE ? GROUP BY status",
+                                                     (profile, platform, day))}
+        shared = self._all("SELECT COUNT(*) c FROM jobs WHERE profile=? AND platform=? AND status='applied' AND updated_at LIKE ? "
+                           "AND (reason LIKE '%early access%' OR reason LIKE '%interest%')", (profile, platform, day))[0]["c"]
+        return {"applied": by.get("applied", 0), "skipped": by.get("skipped", 0), "failed": by.get("failed", 0),
+                "waiting": by.get("needs_input", 0) + by.get("needs_review", 0), "early_access": shared}
+
+    def job_by_id(self, profile: str, job_id: str) -> dict[str, Any] | None:
+        rows = self._all("SELECT id,profile,job_id,url,title,company,location,score,status,reason,reason_code,detail,created_at,updated_at,platform "
+                         "FROM jobs WHERE profile=? AND job_id=?", (profile, job_id))
+        return rows[0] if rows else None
+
+    def job_by_rowid(self, rid: int) -> dict[str, Any] | None:
+        rows = self._all("SELECT id,profile,job_id,url,title,company,location,score,status,reason,reason_code,detail,created_at,updated_at,platform "
+                         "FROM jobs WHERE id=?", (rid,))
+        return rows[0] if rows else None
+
+    def log_activity(self, profile: str, platform: str, type: str, message: str, level: str = "INFO", job_id: str | None = None,
+                     reason_code: str | None = None, data: dict[str, Any] | None = None, ts: float | None = None) -> None:
+        """Persist one timeline line (secrets redacted again here: nothing reaches the table unredacted). Old rows are pruned now and then."""
+        import time
+        try:
+            blob = redact(json.dumps(data or {}, default=str))[:2000]
+            self._run("INSERT INTO activity(profile,platform,ts,type,level,message,job_id,reason_code,data_json) VALUES(?,?,?,?,?,?,?,?,?)",
+                      (profile, platform or "", ts or time.time(), type, level, redact(message or "")[:500], job_id, reason_code, blob))
+            self._acts = getattr(self, "_acts", 0) + 1
+            if self._acts % 200 == 0:
+                self.prune_activity()
+        except sqlite3.Error:  # the timeline must never break a run
+            pass
+
+    def prune_activity(self, keep_days: int = ACTIVITY_KEEP_DAYS, max_rows: int = ACTIVITY_MAX_ROWS) -> int:
+        import time
+        n = self._run("DELETE FROM activity WHERE ts < ?", (time.time() - keep_days * 86400,)).rowcount
+        extra = self._all("SELECT COUNT(*) c FROM activity")[0]["c"] - max_rows
+        if extra > 0:
+            n += self._run("DELETE FROM activity WHERE id IN (SELECT id FROM activity ORDER BY id LIMIT ?)", (extra,)).rowcount
+        return n
+
+    def list_activity(self, profile: str | None = None, platform: str | None = None, type: str | None = None, level: str | None = None,
+                      after: int = 0, before: int = 0, job_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Newest first. `after` = only rows newer than this id (polling); `before` = only rows older than this id ("Load older")."""
+        where, p = ["1=1"], []
+        for col, val in (("profile", profile), ("platform", platform), ("type", type), ("level", level), ("job_id", job_id)):
+            if val:
+                where.append(f"{col}=?")
+                p.append(val)
+        if after:
+            where.append("id > ?")
+            p.append(after)
+        if before:
+            where.append("id < ?")
+            p.append(before)
+        rows = self._all(f"SELECT * FROM activity WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?", (*p, limit))
+        for r in rows:
+            r["data"] = json.loads(r.pop("data_json") or "{}")
+        return rows

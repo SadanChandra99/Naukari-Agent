@@ -186,6 +186,9 @@ class RunManager:
     def _set(self, run: Run, status: str, detail: str = "", finished: bool = False) -> None:
         run.status, run.detail = status, detail or run.detail
         self.repo.update_run(run.id, status, run.detail, finished)
+        if finished:
+            from app.runtime.activity import TRACKER
+            TRACKER.clear(run.profile, run.platform)
         self.bus.publish(run.profile, "run", f"Run {status}" + (f": {run.detail[:200]}" if detail else ""),
                          {"run_id": run.id, "status": status, "platform": run.platform}, "ERROR" if status == "failed" else "INFO")
 

@@ -205,7 +205,10 @@ function Start-Container {
     $script:DashPort = Free-Port $first; Set-State 'dash_port' $script:DashPort
     Native $script:Engine image inspect $Image *> $null
     if ($LASTEXITCODE -ne 0) { Say 'Downloading the agent (one time)...'; Native $script:Engine pull $Image | Out-Null; if ($LASTEXITCODE -ne 0) { Fail "could not download $Image" } }
-    $envArgs = @(); $envFile = Join-Path $HomeDir '.env'; if (Test-Path $envFile) { $envArgs = @('--env-file', $envFile) }
+    # A ".env" filled in next to this script (the share folder) is kept in the launcher's own folder, so the Desktop icon uses it too.
+    $envFile = Join-Path $HomeDir '.env'
+    if ($PSScriptRoot -and ($PSScriptRoot -ne $HomeDir) -and (Test-Path (Join-Path $PSScriptRoot '.env'))) { Copy-Item (Join-Path $PSScriptRoot '.env') $envFile -Force }
+    $envArgs = @(); if (Test-Path $envFile) { $envArgs = @('-v', "${envFile}:/app/share/.env:ro") }   # read-only inside the container
     Say 'Starting the agent...'
     Native $script:Engine run -d --name $Container --restart unless-stopped --stop-timeout 60 @envArgs `
         -p "127.0.0.1:$($script:DashPort):8000" --add-host host.docker.internal:host-gateway `

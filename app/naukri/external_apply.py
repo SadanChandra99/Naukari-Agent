@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -23,9 +24,10 @@ from urllib.parse import urljoin, urlparse
 from playwright.async_api import Page
 
 from app.ai.qa_agent import QAAgent, Question
-from app.config import BrowserCfg, ProfileData
+from app.config import AgentApplyCfg, BrowserCfg, ProfileData
 from app.db import models as m
 from app.jobs import JobPosting
+from app.naukri.email_challenge import EmailChallenge
 from app.naukri.site_accounts import SiteAccounts
 from app.notify import Notifier
 from app.util import resume_payload
@@ -54,6 +56,8 @@ EMAIL_LABEL_RX = re.compile(r"^(e-?mail( address)?|user ?name|login( id)?|user i
 NOISE_LABEL_RX = re.compile(r"display language|^language$|^country( / region)?$|^region$|^locale$|search( jobs)?$|^cookie|^select (a )?language", re.I)
 BLOCKED_RX = re.compile(r"access denied|you don'?t have permission to access|request blocked|forbidden|unusual traffic|automated (access|requests)|"
                         r"are you (a )?human|verify you are (a )?human|pardon our interruption|attention required|bot (detected|protection)", re.I)
+USERNAME_LABEL_RX = re.compile(r"^(user ?name|login( id)?|user id|choose a (user ?name|login))\b", re.I)
+PHONE_LABEL_RX = re.compile(r"phone|mobile|contact (no|number)|telephone", re.I)
 CONSENT_RX = re.compile(r"agree|consent|terms|privacy|acknowledge|certify|confirm that|i have read|gdpr|data processing", re.I)
 
 # JS: collect every visible form control with a best-effort human label. Elements get data-ag ids to re-find them.
@@ -141,9 +145,11 @@ class ExternalOpts:
     accounts: SiteAccounts | None = None
     folder: Path | None = None  # the user's own folder (cover_letter.* lives here)
     playbook: dict | None = None  # what the user taught for company sites: {host: {"entry_clicks": [...]}}
+    mode: str = "rules"  # rules | agent | hybrid: see app/agent_apply and docs/AGENT_APPLY.md ("rules" = no LLM calls, the behaviour before the agent existed)
+    agent: AgentApplyCfg | None = None
 
 
-class ExternalApplier:
+class ExternalApplier(EmailChallenge):
     def __init__(self, bc: BrowserCfg, qa: QAAgent, notifier: Notifier, headless: bool, challenge_wait: int = 300) -> None:
         self.bc, self.qa, self.notifier, self.headless, self.challenge_wait = bc, qa, notifier, headless, challenge_wait
         self.opts = ExternalOpts()
@@ -151,12 +157,17 @@ class ExternalApplier:
         self._account_email = ""
         self._resume_for_chooser = ""
         self._fresh_accounts: set[str] = set()
+        self._rules_why = ""  # last reason the AI agent was skipped (so the log says it once)
+        self._hold_notify = False  # hybrid mode: the "finish by hand" notification waits to see whether the AI agent completes the job
+        self._held: tuple[JobPosting, str, str] | None = None
+        self._agent_jobs: set[str] = set()  # jobs the agent already worked on in this run (one agent attempt per job)
 
-    def configure(self, create_accounts: bool, max_attempts: int, max_steps: int, folder: str | Path | None) -> None:
+    def configure(self, create_accounts: bool, max_attempts: int, max_steps: int, folder: str | Path | None, mode: str = "rules",
+                  agent: AgentApplyCfg | None = None) -> None:
         """Per-run options (the applier instance is per run, so this never leaks between users)."""
         from app.teach.recorder import load_playbook
         self.opts = ExternalOpts(create_accounts, max_attempts, max_steps, SiteAccounts(folder) if folder else None, Path(folder) if folder else None,
-                                 load_playbook(folder) if folder else {})
+                                 load_playbook(folder) if folder else {}, mode, agent)
 
     # ---- entry: called on the Naukri job page ---------------------------------------------- #
     async def apply_from_naukri(self, page: Page, job: JobPosting, data: ProfileData, profile: str,
@@ -193,11 +204,92 @@ class ExternalApplier:
     # ---- generic form flow (also used directly in tests) ------------------------------------- #
     async def fill_and_submit(self, page: Page, job: JobPosting, data: ProfileData, profile: str,
                               resume_path: str) -> ExternalResult:
+        """rules = the built-in filler only. agent = the AI agent first (rules if it can not start). hybrid = rules first, then the agent takes over
+        the same page when the rules end in a recoverable needs_review (unknown layout, no form found, stuck, validation unresolved)."""
+        self._job_started, self._wall_since, self._last_action_at = time.time(), 0.0, 0.0  # only mail after this moment is ever used
+        mode = self.opts.mode if self._agent_ready() else "rules"
+        if mode == "agent":
+            if (res := await self._run_agent(page, job, data, profile, resume_path)) is not None:
+                return res
+            mode = "rules"
+        hybrid = mode == "hybrid"
+        self._hold_notify, self._held = hybrid, None
+        try:
+            res = await self._fill_and_submit_rules(page, job, data, profile, resume_path)
+        finally:
+            self._hold_notify = False
+        held, self._held = self._held, None
+        if hybrid and res.status == m.NEEDS_REVIEW and res.retryable:
+            log.info("rules stopped (%s): handing the page to the AI agent", res.reason[:80])
+            if (out := await self._run_agent(getattr(self, "_active", page), job, data, profile, resume_path)) is not None:
+                return out
+        if held:
+            await self._notify_review(*held)
+        return res
+
+    def default_account_email(self, data: ProfileData) -> str:
+        """The email to use on company sites: SITE_ACCOUNT_EMAIL (user's .env / share/.env) or else the profile email."""
+        return (self.opts.accounts.default_email() if self.opts.accounts else "") or data.email
+
+    def account_extra(self, url: str, key: str) -> str:
+        """Username / phone to type on an account form (from the stored or configured account), or ''."""
+        acc = self.opts.accounts.get(url) if self.opts.accounts else None
+        if acc and acc.get(key):
+            return acc[key]
+        return self.opts.accounts.extras(url).get(key, "") if self.opts.accounts else ""
+
+    def _agent_ready(self) -> bool:
+        """Is the AI agent allowed and is there a usable LLM to drive it? If not, the built-in rules run, with ZERO LLM calls and ONE log line
+        saying why (no AI selected, provider unreachable / no key, daily budget spent, or the agent switched off)."""
+        from app.ai.provider import NullProvider
+        o = self.opts
+        if o.mode not in ("agent", "hybrid"):
+            return False  # the user chose rules: nothing to explain
+        llm = self.qa.llm
+        if o.agent is None or not o.agent.enabled:
+            why = "the AI agent is switched off in the settings"
+        elif llm is None or isinstance(llm, NullProvider):
+            why = "no AI is selected"
+        elif not self.qa.cfg.use_llm:
+            why = "AI answers are switched off"
+        else:
+            why = llm.usable("agent")
+        if why:
+            if why != self._rules_why:  # once per reason, not once per job
+                self._rules_why = why
+                log.info("AI unavailable (%s): using rules", why)
+            return False
+        self._rules_why = ""
+        return True
+
+    async def _run_agent(self, page: Page, job: JobPosting, data: ProfileData, profile: str, resume_path: str) -> ExternalResult | None:
+        """The agent's attempt, or None when it did not run (already tried this job, daily cap, or the LLM was unavailable)."""
+        from app.agent_apply import AgentApplyLoop
+        cfg = self.opts.agent
+        if job.job_id in self._agent_jobs:
+            return None
+        key = f"agent_apply:{profile}:{self.qa.repo.today()}"
+        used = int(self.qa.repo.kv_get(key, "0") or 0)
+        if cfg.daily_job_cap and used >= cfg.daily_job_cap:
+            log.info("AI agent skipped: today's cap of %d agent jobs is used up", cfg.daily_job_cap)
+            return None
+        self._agent_jobs.add(job.job_id)
+        try:
+            res = await AgentApplyLoop(self, cfg, job, data, profile, resume_path).run(page)
+        except Exception as e:  # noqa: BLE001 - a crashed agent must not lose the rules' result (or its "finish by hand" notification)
+            log.warning("AI agent crashed: %s %s", type(e).__name__, str(e).split("Call log")[0].strip()[:120])
+            return None
+        if res is not None:  # a job that never reached the LLM (budget / provider down) does not count against the cap
+            self.qa.repo.kv_set(key, str(used + 1))
+        return res
+
+    async def _fill_and_submit_rules(self, page: Page, job: JobPosting, data: ProfileData, profile: str,
+                                     resume_path: str) -> ExternalResult:
         o = self.opts
         start_url = page.url
         tried_google = tried_signup_link = False
-        auth_tries, stuck, last_sig = 0, 0, ""
-        self._active, self._pw, self._account_email = page, "", data.email
+        auth_tries, stuck, last_sig, otp_tries = 0, 0, "", 0
+        self._active, self._pw, self._account_email = page, "", self.default_account_email(data)
         self._resume_for_chooser = resume_path
         for step in range(1, o.max_steps + 1):
             page = self._active
@@ -208,7 +300,10 @@ class ExternalApplier:
             sig = json.dumps([url, [(f.get("label"), f.get("value"), f.get("invalid")) for f in fields]])
             stuck = stuck + 1 if sig == last_sig else 0
             last_sig = sig
-            if stuck >= 1:
+            on_otp = stuck >= 1 and await self._otp_wall(page)
+            if stuck >= 1 and not (on_otp and otp_tries < 2):  # (a code page that came back is retried once more below: a newer mail may have arrived)
+                if on_otp:
+                    return await self._needs_review(job, url, "the site did not accept the verification code from the email")
                 bad = [f.get("label") or f.get("name") for f in fields if f.get("invalid")]
                 return await self._needs_review(job, url, "the form keeps rejecting the submission" + (f" (check: {'; '.join(bad[:5])})" if bad else ""), True)
             has_pw = bool(await page.locator("input[type='password']:visible").count())
@@ -224,8 +319,15 @@ class ExternalApplier:
                     continue
             if (stop := await self._captcha(page)):
                 return await self._needs_review(job, url, stop)
+            if fields and await self._otp_wall(page):  # a one-time code: read it from the mailbox and type it
+                otp_tries += 1
+                if otp_tries > 2:
+                    return await self._needs_review(job, url, "the site did not accept the verification code from the email")
+                if (why := await self._enter_otp(page, job, url)):
+                    return await self._needs_review(job, url, why)
+                continue
             if not fields and (reason := await self._verification_wall(page, data)):
-                if await self._verify_by_gmail(page, url):  # opened Gmail in a new tab, clicked the verify link: carry on from there
+                if await self._verify_by_gmail(page, url, job):  # opened the mailbox, followed the verify link in a new tab: carry on from there
                     continue
                 return await self._needs_review(job, url, reason)
             if has_pw:
@@ -256,6 +358,7 @@ class ExternalApplier:
             if await self._success(page, start_url):  # filling a field can itself complete the application
                 return ExternalResult(m.APPLIED, f"company site: submitted ({step} step(s))", page.url)
             before = set(page.context.pages)
+            self.note_action()  # the click below may make the site send an email: only mail after this moment counts
             if not await self._click_submit(page):
                 return await self._needs_review(job, url, "no submit/next button found", True)
             await page.wait_for_timeout(1500)
@@ -297,31 +400,6 @@ class ExternalApplier:
             return f"the site wants the email {data.email} verified (check that inbox / enter the code), then run again - the site account is saved"
         return ""
 
-    async def _verify_by_gmail(self, page: Page, url: str) -> bool:
-        """'Verify your email': open the user's Gmail in a new tab, open the company's mail, follow the verify link (in a new tab of THIS
-        browser so the verified session continues the application)."""
-        from app.teach.mailbox import find_verification_link, is_connected
-        folder = self.opts.folder
-        if folder is None or not is_connected(folder):
-            return False
-        try:
-            link = await find_verification_link(page.context.browser, folder)
-        except Exception as e:  # noqa: BLE001
-            log.warning("gmail verification failed: %s", type(e).__name__)
-            return False
-        if not link:
-            return False
-        tab = await page.context.new_page()
-        try:
-            await tab.goto(link, wait_until="domcontentloaded", timeout=45000)
-        except Exception:  # noqa: BLE001
-            await tab.close()
-            return False
-        await tab.wait_for_timeout(3000)
-        self._active = tab
-        log.info("email verified through Gmail", extra={"ctx": {"site": url[:80]}})
-        return True
-
     async def _account_step(self, page: Page, url: str, tried_signup_link: bool, auth_tries: int) -> str:
         """The page has a password field. Returns '' to let the normal filler handle it (sign-in or sign-up form),
         'link' after clicking a 'create account' link, or the reason to stop."""
@@ -333,6 +411,11 @@ class ExternalApplier:
         signup = await page.locator("input[type='password']:visible").count() >= 2 or bool(
             await page.locator("input[type='password'][name*='confirm' i]:visible, input[type='password'][placeholder*='confirm' i]:visible").count())
         stored = o.accounts.get(url)
+        if stored and stored.get("email"):
+            self._account_email = stored["email"]  # an existing account: its own email, not the profile's
+        if signup and stored and stored.get("source") == "env":  # the user already has an account here: sign in, never create a second one
+            return "link" if await self._click_text(page, r"sign ?in|log ?in|already have an account") == "" else \
+                "this site shows a sign-up form but you gave an existing account for it: open the sign-in page and run again"
         if signup:
             fresh = stored is None
             acc = stored or o.accounts.create(url, self._account_email)
@@ -556,6 +639,7 @@ class ExternalApplier:
                            resume_path: str) -> list[str]:
         """Fill every field we can (profile -> LLM -> defaults); return labels of REQUIRED fields we could not fill."""
         missing: list[str] = []
+        acct_form = bool(self._pw) or any(f["type"] == "password" for f in fields)  # a sign-up / sign-in form: username and phone may be typed
         for f in fields:
             loc = page.locator(f'[data-ag="{f["id"]}"]').first
             label, typ = (f.get("label") or f.get("name") or "").strip(), f["type"]
@@ -589,6 +673,12 @@ class ExternalApplier:
                     continue
                 if typ in ("text", "email", "tel", "url", "number", "textarea", "search", "date") and f.get("value", "").strip() and not f.get("invalid"):
                     continue  # prefilled (by the site or by an earlier step)
+                if typ in ("text", "tel") and acct_form and USERNAME_LABEL_RX.match(label) and (u := self.account_extra(page.url, "username")):
+                    await loc.fill(u)
+                    continue
+                if typ in ("tel", "text") and acct_form and PHONE_LABEL_RX.search(label) and (ph := self.account_extra(page.url, "phone")):
+                    await loc.fill(ph)  # SITE_ACCOUNT_PHONE: only on a sign-up / sign-in form, never on the application itself
+                    continue
                 if EMAIL_LABEL_RX.match(label) and typ in ("text", "email") and self._account_email:
                     await loc.fill(self._account_email)
                     continue
@@ -685,5 +775,11 @@ class ExternalApplier:
 
     async def _needs_review(self, job: JobPosting, url: str, why: str, retryable: bool = False) -> ExternalResult:
         log.warning("company-site application needs you: %s", why, extra={"ctx": {"job": job.title, "url": url}})
-        await self.notifier.notify("qa_pause", f"Finish manually: {job.title} @ {job.company}", f"{why}\n{url}")
+        if self._hold_notify and retryable:  # the AI agent may still finish this one: notify only if it does not
+            self._held = (job, url, why)
+        else:
+            await self._notify_review(job, url, why)
         return ExternalResult(m.NEEDS_REVIEW, f"{why} | {url}", url, retryable)
+
+    async def _notify_review(self, job: JobPosting, url: str, why: str) -> None:
+        await self.notifier.notify("qa_pause", f"Finish manually: {job.title} @ {job.company}", f"{why}\n{url}")

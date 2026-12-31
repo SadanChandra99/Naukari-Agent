@@ -1,4 +1,4 @@
-import type { MachineSettings, AgentEvent, AutoKind, Platform, QuestionsResponse, VisibilityResponse, AutoStatus, Check, CvPreview, FieldSchema, Job, ProfileCard, QA, Run, RunKind, Values } from './types'
+import type { AccountsInfo, ActivityRow, Attention, BoardQuery, BoardResponse, FeedGroup, JobTimeline, Summary, GmailInfo, GmailTest, ClaudeStatus, MachineSettings, AgentEvent, AutoKind, Platform, QuestionsResponse, VisibilityResponse, AutoStatus, Check, CvPreview, FieldSchema, Job, ProfileCard, QA, Run, RunKind, Values } from './types'
 
 const TOKEN_KEY = 'naukri_agent_token'
 export const getToken = (): string => localStorage.getItem(TOKEN_KEY) || ''
@@ -57,7 +57,7 @@ export const api = {
   settings: () => request<MachineSettings>('/settings'),
   saveSettings: (values: Record<string, unknown>, secrets: Record<string, string> = {}) =>
     request<MachineSettings>('/settings', json('PUT', { values, secrets })),
-  testLlm: () => request<{ ok: boolean; provider: string; reply?: string; error?: string }>('/settings/llm/test', json('POST')),
+  testLlm: () => request<{ ok: boolean; provider: string; reply?: string; error?: string; claude_cli?: ClaudeStatus }>('/settings/llm/test', json('POST')),
   deleteSecret: (name: string) => request<void>(`/settings/secrets/${name}`, json('DELETE')),
   profiles: () => request<ProfileCard[]>('/profiles'),
   profile: (n: string) => request<ProfileCard>(`/profiles/${n}`),
@@ -90,6 +90,27 @@ export const api = {
     const q = new URLSearchParams(); if (profile) q.set('profile', profile); if (status) q.set('status', status); if (platform) q.set('platform', platform)
     return request<Job[]>(`/jobs?${q}`)
   },
+  board: (q: BoardQuery) => {
+    const p = new URLSearchParams(); Object.entries(q).forEach(([k, v]) => { if (v !== undefined && v !== '') p.set(k, String(v)) })
+    return request<BoardResponse>(`/jobs/board?${p}`)
+  },
+  activity: (o: { profile?: string; platform?: Platform; group?: FeedGroup; before?: number; limit?: number } = {}) => {
+    const p = new URLSearchParams(); Object.entries(o).forEach(([k, v]) => { if (v) p.set(k, String(v)) })
+    return request<ActivityRow[]>(`/activity?${p}`)
+  },
+  summary: (range: 'today' | '7d' | '30d', profile?: string, platform?: Platform) => {
+    const p = new URLSearchParams({ range }); if (profile) p.set('profile', profile); if (platform) p.set('platform', platform)
+    return request<Summary>(`/summary?${p}`)
+  },
+  attention: (profile?: string) => request<Attention>(`/attention${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`),
+  jobTimeline: (id: number) => request<JobTimeline>(`/jobs/${id}/timeline`),
+  retryJob: (id: number) => request<{ requeued: boolean }>(`/jobs/${id}/retry`, json('POST')),
+  ignoreJob: (id: number) => request<{ ignored: boolean }>(`/jobs/${id}/ignore`, json('POST')),
+  gmail: (n: string) => request<GmailInfo>(`/profiles/${n}/gmail`),
+  testGmail: (n: string) => request<GmailTest>(`/profiles/${n}/test-gmail`, json('POST')),
+  accounts: (n: string) => request<AccountsInfo>(`/profiles/${n}/accounts`),
+  saveAccounts: (n: string, values: Record<string, string>, secrets: Record<string, string>, clear: string[]) =>
+    request<AccountsInfo>(`/profiles/${n}/accounts`, json('PUT', { values, secrets, clear })),
   connectGmail: (n: string) => request<{ started: boolean }>(`/profiles/${n}/connect-gmail`, json('POST')),
   teach: (n: string, job_id: string) => request<{ started: boolean; url: string }>(`/profiles/${n}/teach`, json('POST', { job_id })),
   qa: (profile?: string) => request<QA[]>(`/qa${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`),

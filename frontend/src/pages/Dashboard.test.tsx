@@ -20,6 +20,10 @@ beforeEach(() => {
   vi.spyOn(api, 'check').mockResolvedValue([])
   vi.spyOn(api, 'auto').mockResolvedValue({ active: false, min_interval_minutes: 5, max_interval_minutes: 1440 })
   vi.spyOn(api, 'jobs').mockResolvedValue([])
+  vi.spyOn(api, 'attention').mockResolvedValue({ count: 0, blocking: 0, items: [] })
+  vi.spyOn(api, 'summary').mockResolvedValue({ range: '7d', counts: { applied: 0, waiting: 0, skipped: 0, failed: 0, company_site: 0, queued: 0 }, skip_reasons: [], failure_reasons: [], review_reasons: [], applied_per_day: [], early_access_shared: 0, claude: null })
+  vi.spyOn(api, 'board').mockResolvedValue({ total: 0, jobs: [], limit: 15, offset: 0, counts: { applied: 0, waiting: 0, skipped: 0, failed: 0, company_site: 0, queued: 0 } })
+  vi.spyOn(api, 'activity').mockResolvedValue([])
   vi.spyOn(api, 'profiles').mockResolvedValue([card('alice'), card('bob', {}, false)])
 })
 afterEach(() => vi.restoreAllMocks())
@@ -87,5 +91,21 @@ describe('Dashboard tabs', () => {
     expect(found).toHaveTextContent('3 waiting to apply')
     expect(found).toHaveTextContent('40 skipped')
     expect(screen.getByText(/Last run: linkedin - failed \(challenge: LinkedIn login form not found\)/)).toBeInTheDocument()
+  })
+
+  it('each card says what the agent is doing right now and what happened today, and the page shows the needs-you banner, summary, board and feed', async () => {
+    const now = { phase: 'applying' as const, label: 'Applying', detail: '', job: { id: '1', title: 'Senior Engineer', company: 'Acme', url: '' }, step: '3/15', since: Date.now() / 1000 - 40, elapsed_s: 40, level: 'ok' as const, next_run_at: null }
+    vi.spyOn(api, 'profiles').mockResolvedValue([card('alice', { status_naukri: 'running', now: { naukri: now, linkedin: { ...now, phase: 'idle', label: 'Idle', job: null, step: '', level: 'info' } },
+      today: { naukri: { applied: 3, skipped: 9, failed: 1, waiting: 2, early_access: 4 }, linkedin: { applied: 0, skipped: 0, failed: 0, waiting: 0, early_access: 0 } } })])
+    vi.spyOn(api, 'attention').mockResolvedValue({ count: 1, blocking: 1, items: [{ kind: 'question', profile: 'alice', display_name: 'alice', platform: 'naukri', level: 'warn', title: 'Needs your answer: "Visa?"', text: '', action: 'Answer now', link: '/questions?profile=alice', count: 1, job: '1' }] })
+    setup()
+    const nk = await screen.findByRole('article', { name: 'Naukri for alice' })
+    expect(within(nk).getByRole('status', { name: 'Right now' })).toHaveTextContent('Applying: Senior Engineer at Acme · step 3/15')
+    expect(within(nk).queryByLabelText('Why the agent is not applying')).not.toBeInTheDocument()  // running: no "why idle" line
+    expect(within(nk).getByLabelText('Today')).toHaveTextContent('3 applied · 9 skipped · 1 failed · 2 waiting for you · 4 early-access interests')
+    expect(await screen.findByRole('region', { name: 'Needs you' })).toHaveTextContent('Needs your answer: "Visa?"')
+    expect(screen.getByLabelText('Why summary')).toBeInTheDocument()
+    expect(screen.getByLabelText('Jobs board')).toBeInTheDocument()
+    expect(screen.getByLabelText('Live activity')).toBeInTheDocument()
   })
 })

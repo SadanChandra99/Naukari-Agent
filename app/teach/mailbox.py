@@ -7,6 +7,7 @@ Read-only: nothing is sent, deleted, moved or marked."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -33,6 +34,28 @@ def is_connected(folder: str | Path) -> bool:
     return state_path(folder).exists()
 
 
+def _expired_path(folder: str | Path) -> Path:
+    return Path(folder) / "gmail_expired"
+
+
+def mark_expired(folder: str | Path) -> None:
+    """The saved session no longer opens Gmail (Google signed it out): the Edit-user page then asks to connect again."""
+    with contextlib.suppress(OSError):
+        _expired_path(folder).write_text("1")
+
+
+def clear_expired(folder: str | Path) -> None:
+    with contextlib.suppress(OSError):
+        _expired_path(folder).unlink()
+
+
+def gmail_status(folder: str | Path) -> str:
+    """'not_connected' | 'connected' | 'expired'"""
+    if not is_connected(folder):
+        return "not_connected"
+    return "expired" if _expired_path(folder).exists() else "connected"
+
+
 async def connect_gmail(folder: str | Path, notify) -> bool:
     """Visible window: wait (up to 10 min) until the user's inbox is showing, then save the session."""
     async with async_playwright() as pw:
@@ -54,6 +77,7 @@ async def connect_gmail(folder: str | Path, notify) -> bool:
                 break
             await asyncio.sleep(1.5)
         if ok:
+            clear_expired(folder)
             p = state_path(folder)
             await ctx.storage_state(path=str(p))
             os.chmod(p, 0o600)

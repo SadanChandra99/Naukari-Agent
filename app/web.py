@@ -64,9 +64,20 @@ def build_app():
     llm = make_llm(settings)
     repo = Repository(settings.storage.db_path, settings.schedule.timezone)
     notifier = Notifier(settings.notify)
+
+    def _budget_notice(title: str, body: str) -> None:  # the Claude budget's one-per-day notices (80% used / limit reached) also go to the user's channels
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(notifier.notify("ai_budget", title, body))
+
+    from app.ai.claude_cli import set_notice_hook
+    set_notice_hook(_budget_notice)
     agent = Agent(settings, repo, notifier, llm)
     scheduler = AgentScheduler(settings, agent, repo, [])
     manager = RunManager(settings, scheduler, repo, bus)
+    from app.runtime.activity import TRACKER
+    from app.runtime.timeline import persist_hook
+    TRACKER.attach(bus)
+    bus.hooks.append(persist_hook(repo))
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):  # noqa: ANN001

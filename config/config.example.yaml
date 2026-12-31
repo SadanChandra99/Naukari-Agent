@@ -93,6 +93,7 @@ search:
   early_access_share_all: false      # true = share interest on EVERY early-access card (skips score/experience/salary/freshness filters; company_blacklist still applies)
   use_nvites: true                   # recruiter invitations at /mnjuser/inbox
   apply_on_company_site: true        # follow 'Apply on company site' and fill the employer's form (stops at logins/CAPTCHAs)
+  external_mode: hybrid              # company-site forms: rules = built-in filler only (no AI) | agent = AI agent first | hybrid = rules first, the agent when they get stuck
   delay_between_applications_seconds: [20, 60]
   # LinkedIn (per-user settings, normally set in the UI; see docs/LINKEDIN.md). Off unless a user switches it on.
   li_enabled: false
@@ -106,8 +107,8 @@ search:
 # LLM. Default = Ollama (free, offline). Switch with llm.provider or LLM_PROVIDER.
 # ----------------------------------------------------------------------------
 llm:
-  provider: ollama                   # ollama | groq | gemini | openai_compat | none (rules only)
-  fallback_chain: []                 # e.g. [groq, gemini]; tried in order if the primary fails
+  provider: ollama                   # ollama | claude_cli | openai | anthropic | gemini | groq | openai_compat | none (rules only)
+  fallback_chain: []                 # e.g. [claude_cli, groq]; tried in order if the primary fails. When nothing is usable the agent runs on rules only
   timeout_seconds: 60
   retries: 2
   temperature: 0.1
@@ -120,6 +121,21 @@ llm:
   gemini:                            # free tier; key in env GEMINI_API_KEY
     model: gemini-flash-latest
     api_key_env: GEMINI_API_KEY
+  openai:                            # api.openai.com; key in env OPENAI_API_KEY
+    base_url: https://api.openai.com/v1
+    model: gpt-4o-mini
+    api_key_env: OPENAI_API_KEY
+  anthropic:                         # the Anthropic API; key in env ANTHROPIC_API_KEY
+    base_url: https://api.anthropic.com
+    model: claude-haiku-5-5
+    api_key_env: ANTHROPIC_API_KEY
+  claude_cli:                        # your own Claude CLI (no key): `claude -p`, or a bridge when the agent runs in a container
+    command: claude
+    model: ""                        # empty = the CLI's own default
+    max_parallel: 2
+    daily_limit: 250                 # Claude calls per DAY per machine (0 = unlimited). When used up: next AI in the chain, else rules, until tomorrow
+    agent_share: 60                  # % of daily_limit the company-site AI agent may use (60 of 250 = 150); the rest is kept for matching / screening
+    bridge_url: ""                   # e.g. http://host.docker.internal:9324 (python scripts/claude_bridge.py)
   openai_compat:                     # LM Studio, OpenRouter (:free models), vLLM, ...
     base_url: http://localhost:1234/v1
     model: local-model
@@ -139,6 +155,22 @@ qa:
     # yes_no: "No"
   share_contact_with_llm: false      # send email/phone to the LLM? (off: only career data is sent)
   wait_for_manual_seconds: 300       # headed only: how long to wait when pause_and_notify triggers
+
+# ----------------------------------------------------------------------------
+# AI agent for company / ATS sites (docs/AGENT_APPLY.md). Uses the llm: chain above (Claude CLI daily limit included). Which mode a user
+# gets is search.external_mode; these are the caps that apply to everyone. enabled: false = rules only for everybody.
+# ----------------------------------------------------------------------------
+agent_apply:
+  enabled: true
+  max_steps: 25                      # observe -> act rounds for one job
+  max_actions_per_step: 25           # the model may send a whole page of actions in one reply
+  max_llm_calls_per_job: 30
+  daily_job_cap: 20                  # jobs per user per day the agent may work on (0 = unlimited)
+  step_timeout_seconds: 45
+  vision: false                      # reserved: current LLM providers are text-only
+  mail_wait_seconds: 120             # how long to wait for a verification email (code or link) from the user's mailbox
+  transcripts: true                  # <user folder>/agent_apply/transcripts/<job>.jsonl
+  extra_allowed_domains: []          # besides the job's own site and known ATS / sign-in / CDN hosts
 
 # ----------------------------------------------------------------------------
 # Browser (Playwright / Chromium)

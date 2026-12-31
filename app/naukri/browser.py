@@ -301,6 +301,11 @@ def set_stage(name: str) -> None:
         holder = {"now": name}
         _stage_holder.set(holder)
     holder["now"] = name
+    try:  # the dashboard's "Right now" line follows the stages (observability only: must never affect a run)
+        from app.runtime.activity import TRACKER
+        TRACKER.from_stage(name)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def page_has_error(page: Page) -> bool:

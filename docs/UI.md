@@ -36,7 +36,8 @@ defaults (nothing is left blank). It follows multi-step forms, re-fills validati
 and a generated password (`site_accounts.json` in the user's folder; switch off with "Create / use accounts on company sites").
 It stops, and lists the job under **Results, Finish manually** with the link, for: CAPTCHA, email verification / OTP, a required date of
 birth that is not in the profile, or a form that keeps rejecting the submission. An application only counts as applied after a
-confirmation page is seen.
+confirmation page is seen. When the built-in filler gets stuck (unknown layout, no form found, validation it can not fix) an AI agent can take over the
+same page: see [AGENT_APPLY.md](AGENT_APPLY.md); the per-user choice is "How company-site forms are filled" (hybrid / agent / rules).
 
 ## Safety model
 - Every run is live: **Start applying** really submits applications. There is no preview / dry-run mode and no approval step.
@@ -134,3 +135,40 @@ user: starting a second one is refused with "already has a Naukri/LinkedIn run i
 Before applying, every scheduled Naukri round refreshes the profile (a small headline/summary edit, e.g. a trailing "." added or removed, so Naukri
 shows it as recently updated to recruiters) when the last refresh is 30 minutes old or more. Change the gap with `profile_update.refresh_every_minutes`
 in `config.yaml` or a user's `overrides.yaml` (0 = before every round). LinkedIn profiles are never edited.
+
+## The Dashboard: what is happening, why, and what you need to do
+
+Open only the Dashboard and you can tell, for every user and site (Naukri, LinkedIn), what the agent is doing, which jobs it skipped or failed and why, and what is waiting for you.
+
+| Section | What it shows |
+|---|---|
+| **Needs you** (top) | One list of everything that is blocking progress, each with its action: screening questions to answer, a CAPTCHA waiting in the browser window, Gmail not connected or expired, missing profile facts (CTC, notice period, ...) with how many jobs each blocks, login problems, company-site jobs to finish by hand, and AI problems (Claude daily limit reached, Claude not reachable). Green "Nothing needs you right now" when empty. |
+| **Card, "Right now"** | The live step with an icon and elapsed time, for example *Applying: Senior Engineer at Acme · step 3/15 · 40s*. When nothing runs it says why (waiting for the next round with the time, paused, paused for safety, outside active hours, needs you). |
+| **Card, "Today"** | Applied, skipped, failed, waiting for you, early-access interests shared. |
+| **Why summary** | Totals for today / 7 days / 30 days, the top skip and failure reasons as bars (click one to filter the board), and applied per day. |
+| **Jobs board** | Tabs with counts: Applied, Waiting for you, Skipped, Failed, Company-site, Queued. Each row has a coloured reason chip and the plain sentence; filter by text, user, site, date range or reason; paginated. Click a row for the job's own timeline, what you can do next, and Retry / Ignore / Open job / Answer question. |
+| **Live activity** | New events stream in; older ones load from the stored timeline, so history survives a restart. Filter chips: Profile, Search, Apply, Questions, Early access, Company site, AI, Gmail, Errors. Pause freezes the list. |
+
+### Reason codes
+
+Every job that is not applied has a machine-readable `reason_code` (stored in `jobs.reason_code`), a plain `reason` and an optional `detail`. The code is worked out from the status and the recorded text by `app/runtime/reasons.py`, so every call site is covered in one place; text it does not know becomes `unknown` and the raw text is kept in `detail` (a guess is never shown as a fact). Rows written before this existed are given a code by the migration.
+
+| Group | Codes |
+|---|---|
+| Skipped | `low_match_score`, `title_or_keyword_filter`, `company_excluded`, `company_not_listed`, `location_mismatch`, `salary_below_min`, `salary_above_max`, `experience_mismatch`, `already_applied`, `duplicate`, `posted_too_old`, `daily_limit_reached`, `outside_active_hours`, `external_site_disabled`, `job_type_mismatch`, `preferences_changed`, `user_skipped`, `no_apply_button`, `no_longer_accepting`, `easy_apply_disabled` |
+| Failed | `page_load_failed`, `apply_button_missing`, `upload_failed`, `validation_error`, `site_blocked_automation`, `login_failed`, `session_expired`, `timeout`, `no_confirmation`, `too_many_steps`, `company_site_problem`, `form_not_opened`, `unexpected_error` |
+| Needs you | `captcha`, `otp_required`, `email_verification_required`, `gmail_not_connected`, `missing_required_answer`, `missing_profile_fact` (detail = which fact), `account_creation_disabled`, `form_too_long`, `unclear_form`, `needs_manual_finish` |
+| Other | `queued_for_apply`, `applied`, `company_site_pending`, `unknown` |
+
+### Activity phases
+
+`starting`, `idle`, `waiting_next_round`, `profile_refresh`, `searching`, `evaluating`, `applying`, `answering_questions`, `company_site_apply`, `early_access_interest`, `nvites`, `verifying_applied`, `paused`, `blocked`, `outside_active_hours`, `needs_you`. They are set where each stage begins (`app/runtime/activity.py`, fed by the existing `set_stage` and by the apply loops) and published as `activity` events.
+
+### New API (all behind the same token, rate limit and redaction)
+
+`GET /profiles/{name}/now` · `GET /activity?profile&platform&type&group&level&after&before&limit` · `GET /jobs/board?profile&platform&tab&reason_code&q&range&limit&offset` · `GET /jobs?...&reason_code&q&offset` · `GET /jobs/{id}/timeline` · `POST /jobs/{id}/retry` · `POST /jobs/{id}/ignore` · `GET /summary?profile&platform&range=today|7d|30d` · `GET /attention?profile`. The profile card also carries `now` and `today`.
+
+### Privacy
+
+The stored timeline passes through the log redactor again before it is written. Passwords, tokens, codes and email bodies are never part of an event. The dashboard only reads, except the Retry, Ignore, Answer, Connect Gmail and Pause/Resume buttons. Stored activity is pruned after 14 days or 20,000 rows.
+

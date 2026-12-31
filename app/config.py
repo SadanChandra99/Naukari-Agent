@@ -153,6 +153,9 @@ class SearchCfg(_Base):
     external_create_accounts: bool = True  # company sites that need an account: sign up / log in with the user's email (password generated + stored per site)
     external_max_attempts: int = Field(2, ge=1, le=5)  # re-open and retry a company-site application this many times
     external_max_steps: int = Field(15, ge=3, le=30)  # pages/steps of one company-site form
+    # How company-site forms are filled: "rules" = the built-in form filler only (no AI calls); "agent" = an AI agent drives the page
+    # (see docs/AGENT_APPLY.md); "hybrid" = rules first, the agent only takes over when the rules get stuck.
+    external_mode: Literal["rules", "agent", "hybrid"] = "hybrid"
     use_early_access: bool = True  # also scan Naukri's 'Early access roles' and share interest
     early_access_share_all: bool = False  # true = click 'Share interest' on EVERY early-access card (match score / experience / salary / freshness filters are skipped; the company blacklist still applies)
     delay_between_applications_seconds: list[int] = [20, 60]
@@ -202,28 +205,54 @@ def _compat() -> ProviderCfg:
                        api_key_env="OPENAI_COMPAT_API_KEY")
 
 
+def _openai() -> ProviderCfg:  # a preset over the OpenAI-compatible client
+    return ProviderCfg(base_url="https://api.openai.com/v1", model="gpt-4o-mini", api_key_env="OPENAI_API_KEY")
+
+
+def _anthropic() -> ProviderCfg:  # the Anthropic Messages API over plain HTTPS (no extra library)
+    return ProviderCfg(base_url="https://api.anthropic.com", model="claude-haiku-5-5", api_key_env="ANTHROPIC_API_KEY")
+
+
 class ClaudeCliCfg(_Base):
     """The user's own Claude CLI (no API key). bridge_url is for an agent inside a container: scripts/claude_bridge.py on the host."""
     command: str = "claude"  # a name on PATH or a full path
     model: str = ""  # empty = the CLI's own default
     max_parallel: int = Field(2, ge=1, le=8)  # simultaneous `claude` processes
-    daily_limit: int = Field(200, ge=0)  # Claude calls per day; 0 = unlimited
+    daily_limit: int = Field(250, ge=0)  # Claude calls per day (per machine / data folder); 0 = unlimited
+    agent_share: int = Field(60, ge=0, le=100)  # % of the daily limit the company-site AI agent may use; the rest is kept for matching/screening
     call_timeout_seconds: float = Field(120, ge=30)
     bridge_url: str = ""  # e.g. http://host.docker.internal:9324
     api_key_env: str = "CLAUDE_BRIDGE_TOKEN"  # the bridge's secret
 
 
 class LLMCfg(_Base):
-    provider: Literal["ollama", "groq", "gemini", "openai_compat", "claude_cli", "none"] = "ollama"
-    fallback_chain: list[Literal["ollama", "groq", "gemini", "openai_compat", "claude_cli"]] = []
+    provider: Literal["ollama", "groq", "gemini", "openai", "anthropic", "openai_compat", "claude_cli", "none"] = "ollama"
+    fallback_chain: list[Literal["ollama", "groq", "gemini", "openai", "anthropic", "openai_compat", "claude_cli"]] = []
     timeout_seconds: float = 60
     retries: int = 2
     temperature: float = 0.1
     ollama: ProviderCfg = Field(default_factory=_ollama)
     groq: ProviderCfg = Field(default_factory=_groq)
     gemini: ProviderCfg = Field(default_factory=_gemini)
+    openai: ProviderCfg = Field(default_factory=_openai)
+    anthropic: ProviderCfg = Field(default_factory=_anthropic)
     openai_compat: ProviderCfg = Field(default_factory=_compat)
     claude_cli: ClaudeCliCfg = Field(default_factory=ClaudeCliCfg)
+
+
+class AgentApplyCfg(_Base):
+    """The AI agent for company / ATS sites (app/agent_apply, docs/AGENT_APPLY.md). It uses the configured LLM chain (incl. the Claude CLI and its
+    daily limit). Which mode a user gets is `search.external_mode`; these are the safety caps that apply to every user."""
+    enabled: bool = True  # False = rules only, whatever a user's external_mode says
+    max_steps: int = Field(25, ge=3, le=60)  # observe -> act rounds for one job
+    max_actions_per_step: int = Field(25, ge=1, le=50)  # the agent may send several actions (fill a whole page) in one reply
+    max_llm_calls_per_job: int = Field(30, ge=1, le=200)
+    daily_job_cap: int = Field(20, ge=0)  # jobs per user per day the agent may work on; 0 = unlimited
+    step_timeout_seconds: int = Field(45, ge=5, le=300)  # one LLM call or one browser action
+    vision: bool = False  # reserved: the current LLM providers are text-only, so screenshots are not sent (logged once if switched on)
+    transcripts: bool = True  # keep a per-job step log under <user folder>/agent_apply/transcripts
+    mail_wait_seconds: int = Field(120, ge=5, le=600)  # how long to wait for a verification email (code or link) from the user's mailbox
+    extra_allowed_domains: list[str] = []  # besides the job's own site and the known ATS / sign-in / CDN domains
 
 
 class QACfg(_Base):
@@ -286,7 +315,7 @@ class EmailCfg(_Base):
 
 
 class NotifyCfg(_Base):
-    events: list[str] = ["apply_summary", "challenge", "error", "qa_pause", "circuit_open"]
+    events: list[str] = ["apply_summary", "challenge", "error", "qa_pause", "circuit_open", "ai_budget"]
     telegram: TelegramCfg = TelegramCfg()
     slack: SlackCfg = SlackCfg()
     email: EmailCfg = EmailCfg()
@@ -498,6 +527,7 @@ class Settings(_Base):
     profile_update: ProfileUpdateCfg = ProfileUpdateCfg()
     llm: LLMCfg = LLMCfg()
     qa: QACfg = QACfg()
+    agent_apply: AgentApplyCfg = AgentApplyCfg()
     browser: BrowserCfg = BrowserCfg()
     safety: SafetyCfg = SafetyCfg()
     notify: NotifyCfg = NotifyCfg()
@@ -648,6 +678,7 @@ _SHORTCUTS = {
     "ACTIVE_PROFILE": ("active_profile",),
     "LLM_PROVIDER": ("llm", "provider"),
     "HEADLESS": ("browser", "headless"),
+    "CLAUDE_DAILY_LIMIT": ("llm", "claude_cli", "daily_limit"),
 }
 
 
@@ -734,6 +765,9 @@ def load_settings(path: str | os.PathLike[str] | None = None, env: Mapping[str, 
     """
     load_dotenv(override=False)  # real env vars win over .env
     env = env if env is not None else os.environ
+    if env is os.environ:  # share/.env fills the AI options (LLM_PROVIDER, CLAUDE_DAILY_LIMIT, API keys) that are not already set
+        from app.user_env import load_shared_into_environ
+        load_shared_into_environ()
     chosen = str(path or "")
     if not chosen and env.get("CONFIG_FILE") and Path(str(env["CONFIG_FILE"])).is_file():
         chosen = str(env["CONFIG_FILE"])

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from app.logging_setup import register_secret
+from app.user_env import UserEnv
 
 
 def site_key(url: str) -> str:
@@ -29,8 +30,23 @@ def new_password() -> str:
 
 
 class SiteAccounts:
-    def __init__(self, folder: str | Path) -> None:
+    """Accounts on company sites. Where an account comes from (first hit wins):
+    SITE_<HOST>_EMAIL / SITE_<HOST>_PASSWORD (+ _USERNAME) in the environment, the user's .env or share/.env  ->  an existing account the user told us about
+    (sign in, never create);  otherwise site_accounts.json (accounts this agent created).  New accounts use SITE_ACCOUNT_EMAIL / SITE_ACCOUNT_PASSWORD
+    (a fixed password, optional) / _USERNAME / _PHONE when set, else the profile email and a generated password."""
+
+    def __init__(self, folder: str | Path, env: UserEnv | None = None) -> None:
         self.path = Path(folder) / "site_accounts.json"
+        self.env = env or UserEnv(folder)
+
+    def default_email(self) -> str:
+        return self.env.get("SITE_ACCOUNT_EMAIL")
+
+    def extras(self, url: str) -> dict[str, str]:
+        """Optional username / phone to type when a sign-up form asks for them."""
+        host = site_key(url)
+        out = {"username": self.env.site(host, "username") or self.env.get("SITE_ACCOUNT_USERNAME"), "phone": self.env.get("SITE_ACCOUNT_PHONE")}
+        return {k: v for k, v in out.items() if v}
 
     def _load(self) -> dict[str, dict[str, str]]:
         try:
@@ -39,14 +55,20 @@ class SiteAccounts:
             return {}
 
     def get(self, url: str) -> dict[str, str] | None:
-        acc = self._load().get(site_key(url))
+        host = site_key(url)
+        if pw := self.env.site(host, "password"):  # an account the user already has on this site: sign in with it
+            email = self.env.site(host, "email") or self.default_email()
+            register_secret(pw)
+            return {"email": email, "password": pw, "source": "env", **self.extras(url)}
+        acc = self._load().get(host)
         if acc:
             register_secret(acc.get("password", ""))
         return acc
 
     def create(self, url: str, email: str) -> dict[str, str]:
         """Generate + persist BEFORE submitting the sign-up form, so the password is never lost."""
-        acc = {"email": email, "password": new_password()}
+        fixed = self.env.get("SITE_ACCOUNT_PASSWORD")  # optional: the user chose to reuse one password for new accounts
+        acc = {"email": self.default_email() or email, "password": fixed or new_password(), **self.extras(url)}
         data = self._load()
         data[site_key(url)] = acc
         self.path.parent.mkdir(parents=True, exist_ok=True)

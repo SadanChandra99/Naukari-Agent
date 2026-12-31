@@ -108,7 +108,8 @@ def test_claude_cli_api_status_selfcheck_and_test_button(env, tmp_path) -> None:
     # installed: the test button works and counts toward today's usage
     assert put({"llm.claude_cli.command": str(fake)})["claude_cli"]["mode"] == "local"
     ok = env.c.post("/api/v1/settings/llm/test", headers=H).json()
-    assert ok == {"ok": True, "provider": "claude_cli", "reply": "OK"}
+    assert {k: ok[k] for k in ("ok", "provider", "reply")} == {"ok": True, "provider": "claude_cli", "reply": "OK"}
+    assert ok["claude_cli"]["used_today"] == 1 and ok["claude_cli"]["daily_limit"] == 2  # the test shows how much of today's allowance is used
     assert env.c.get("/api/v1/settings", headers=H).json()["claude_cli"]["used_today"] == 1
     env.c.post("/api/v1/settings/llm/test", headers=H)
     over = env.c.post("/api/v1/settings/llm/test", headers=H).json()  # the 3rd call exceeds the limit of 2

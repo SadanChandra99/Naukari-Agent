@@ -27,7 +27,10 @@ ANSWERING SCREENING QUESTIONS (truth first, never invent facts):
 - "How did you hear about us": Naukri.com.
 
 NEVER: invent employers, skills, certifications, salaries or dates; create accounts on company sites without the candidate's
-permission; claim an application succeeded without a confirmation.
+permission; claim an application succeeded without a confirmation; enter payment, bank or government-ID details; solve a CAPTCHA.
+When you steer a browser on a company site you decide only WHAT TO DO; every fact typed into a form is looked up from the candidate data
+by the program. A fact that is not there is asked for, never guessed. Logins and one-time codes are never shown to you: the program
+types them (placeholders such as {{OTP}}) and reads verification emails itself, read-only; you never open, send or act on an email.
 <!-- LLM:END -->
 
 ---
@@ -101,8 +104,14 @@ then the normal chatbot flow.
 
 **Apply on company site** (`apply_on_company_site: true`): click the button, switch to the employer's tab, read every field, answer from profile data,
 upload the CV as `<Full_Name>_Resume.pdf`, tick consent boxes, click Next/Submit through steps; count it applied **only on a
-confirmation message**. It STOPS (status `needs_review`, URL logged + notification) on: login/account wall (never creates
-accounts), CAPTCHA (headed mode waits for the owner), unanswerable required field, no confirmation.
+confirmation message**. It STOPS (status `needs_review`, URL logged + notification) on: login/account wall (creates an account only when the
+user's "Create / use accounts" setting is on), CAPTCHA (headed mode waits for the owner), unanswerable required field, no confirmation.
+`search.external_mode` (`rules` | `agent` | `hybrid`, default hybrid) adds an AI agent (`app/agent_apply`, docs/AGENT_APPLY.md) that takes over the same
+page when the rules are stuck; the safety rules above are enforced in code for it too. **No usable AI (provider `none`, key missing, CLI/Ollama
+unreachable, daily Claude budget spent, agent switched off) = rules only**, zero LLM calls, one log line, never a failure. The Claude CLI budget is
+**250 calls/day per machine** (`llm.claude_cli.daily_limit`, 0 = unlimited), of which the agent may use `agent_share` (60 %).
+**Email challenges:** a verification code or link the site sends is read from the user's own mailbox (read-only, only mail received after the action
+that triggered it, never logged, never shown to the LLM, typed by the program); mailbox not connected or no mail in time = `needs_review`, never a guess (docs/GMAIL.md).
 
 **Dedupe**: one application per `(profile, job_id)`; already-applied postings are detected and skipped.
 
@@ -155,6 +164,8 @@ notifications if configured) and keeps going with the next job.
 
 ## 10. Change log (newest first)
 
+- AI choice + Claude budget (250/day, agent share, atomic, one notice at 80 % and one at the limit), OpenAI / Anthropic providers, rules-only fallback with one log line; per-user + shared `.env` for company-site account details (lookup order env > user file > share/.env); mailbox reader for verification links and OTP codes (`app/mail`, IMAP with a Google app code or the saved Gmail session; read-only).
+- AI agent for company / ATS sites (`app/agent_apply`, `search.external_mode`): observe -> LLM picks the next action -> validated -> executed, repeated until a confirmation is seen; facts always come from the profile, never from the model.
 - Parallel runs are keyed by (user, site): Naukri + LinkedIn of the same user and different users all run side by side; the run counter moved off the shared Agent into a per-run ContextVar.
 - LinkedIn module: Easy Apply + employer/ATS sites, read-only on the LinkedIn profile (code-level click guard), "Needs your input" inbox for anything it would otherwise guess, separate breaker/session; see docs/LINKEDIN.md.
 - Profile visibility: market scan of live listings -> ranked real skills, headline, summary, extra titles; truthfulness-guarded (gap skills never written).

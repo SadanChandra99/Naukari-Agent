@@ -29,13 +29,34 @@ export interface Stats {
   last_run: { kind: string; status: string; detail: string; created_at: string } | null
 }
 export interface Why { level: 'ok' | 'info' | 'warn' | 'error'; text: string; next_run_at: number | null }
+export type Phase = 'starting' | 'idle' | 'waiting_next_round' | 'profile_refresh' | 'searching' | 'evaluating' | 'applying' | 'answering_questions'
+  | 'company_site_apply' | 'early_access_interest' | 'nvites' | 'verifying_applied' | 'paused' | 'blocked' | 'outside_active_hours' | 'needs_you'
+export interface JobRef { id: string; title: string; company: string; url: string }
+export interface Now { phase: Phase; label: string; detail: string; job: JobRef | null; step: string; since: number; elapsed_s: number; level: Why['level']; next_run_at: number | null }
+export interface TodayCounts { applied: number; skipped: number; failed: number; waiting: number; early_access: number }
 export interface ProfileCard {
-  name: string; display_name: string; status: Status; status_naukri: Status; status_linkedin: Status; by_platform: Record<Platform, PlatformStats>; why?: Record<Platform, Why>; paused: boolean; gmail_connected?: boolean; values: Values; defaulted: string[]
+  now?: Record<Platform, Now>; today?: Record<Platform, TodayCounts>
+  name: string; display_name: string; status: Status; status_naukri: Status; status_linkedin: Status; by_platform: Record<Platform, PlatformStats>; why?: Record<Platform, Why>; paused: boolean; gmail_connected?: boolean; gmail?: { status: GmailStatus; method: '' | 'imap' | 'browser' }; values: Values; defaulted: string[]
   credentials: { email_set: boolean; password_set: boolean; linkedin_email_set: boolean; linkedin_password_set: boolean }; stats: Stats
 }
 export interface Run { id: string; profile: string; platform: Platform; kind: RunKind; status: RunStatus; detail: string }
 export interface AgentEvent { id: number; ts: number; profile: string; type: string; level: string; message: string; data: Record<string, unknown> }
 export interface Job { id: number; profile: string; platform: Platform; job_id: string; url: string; title: string; company: string; location: string; score: number | null; status: string; reason: string; updated_at: string }
+export interface ReasonJob extends Job { reason_code: string; reason_label: string; detail: string; created_at: string }
+export type BoardTab = 'applied' | 'waiting' | 'skipped' | 'failed' | 'company_site' | 'queued'
+export interface BoardResponse { total: number; jobs: ReasonJob[]; counts: Record<BoardTab, number>; limit: number; offset: number }
+export interface BoardQuery { profile?: string; platform?: Platform; tab?: BoardTab; reason_code?: string; q?: string; range?: string; limit?: number; offset?: number }
+export interface ActivityRow { id: number; profile: string; platform: string; ts: number; type: string; level: string; message: string; job_id: string | null; reason_code: string | null; reason_label: string; data: Record<string, unknown> }
+export type FeedGroup = '' | 'profile' | 'search' | 'apply' | 'questions' | 'early_access' | 'company_site' | 'ai' | 'gmail' | 'errors'
+export interface ReasonCount { code: string; label: string; n: number }
+export interface Summary {
+  range: 'today' | '7d' | '30d'; counts: Record<BoardTab, number>; skip_reasons: ReasonCount[]; failure_reasons: ReasonCount[]; review_reasons: ReasonCount[]
+  applied_per_day: { day: string; n: number }[]; early_access_shared: number; claude: ClaudeStatus | null
+}
+export interface AttentionItem { kind: 'question' | 'captcha' | 'gmail' | 'profile_fact' | 'login' | 'company_site' | 'ai'; profile: string; display_name: string; platform: string
+  level: 'error' | 'warn' | 'info'; title: string; text: string; action: string; link: string; count: number; job: string }
+export interface Attention { count: number; blocking: number; items: AttentionItem[] }
+export interface JobTimeline { job: ReasonJob; timeline: ActivityRow[]; questions: { id: number; question: string; options: string[]; status: string }[]; next: string[] }
 export interface QA { id: number; profile: string; question: string; answer: string | null; source: string; action: string; created_at: string }
 export interface CvPreview { name: string; email: string; phone: string; location: string; total_experience_years: number; current_role: string; current_company: string; skills: string[]; keywords: string[]; low_confidence: string[] }
 export interface Check { name: string; ok: boolean; fix: string }
@@ -60,10 +81,20 @@ export interface PendingQuestion {
 }
 export interface QuestionsResponse { open: number; questions: PendingQuestion[] }
 
+export interface ClaudeStatus {
+  mode: 'local' | 'bridge' | 'missing'; path: string; used_today: number; daily_limit: number; bridge_token_set: boolean
+  agent_used_today?: number; agent_limit?: number | null; resets_at?: string
+}
+
+export type GmailStatus = 'connected' | 'not_connected' | 'expired'
+export interface GmailInfo { connected: boolean; status: GmailStatus; method: '' | 'imap' | 'browser' }
+export interface GmailTest { ok: boolean; status: GmailStatus; error?: string; message?: string; latest?: { subject: string; sender: string } | null }
+export interface AccountsInfo { values: Record<string, string>; secrets: Record<string, boolean>; sources: Record<string, string> }
+
 export interface MachineSettings {
   values: Record<string, string | boolean | number | string[]>
   saved: string[]
-  claude_cli?: { mode: 'local' | 'bridge' | 'missing'; path: string; used_today: number; daily_limit: number; bridge_token_set: boolean }
+  claude_cli?: ClaudeStatus
   secrets: Record<string, boolean>
   detected_timezone: string
   headless_locked: boolean

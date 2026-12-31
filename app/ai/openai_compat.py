@@ -10,7 +10,8 @@ from app.errors import LLMError
 class OpenAICompatProvider(LLMProvider):
     name = "openai_compat"
 
-    def __init__(self, base_url: str, api_key: str, model: str) -> None:
+    def __init__(self, base_url: str, api_key: str, model: str, name: str = "openai_compat") -> None:
+        self.name = name  # "openai" is this same client pointed at api.openai.com
         self.base_url, self.api_key, self.model = base_url.rstrip("/"), api_key, model
         self._client = httpx.AsyncClient(timeout=None)
 

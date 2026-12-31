@@ -18,7 +18,7 @@ CURRENT_PROFILE: contextvars.ContextVar[str] = contextvars.ContextVar("current_p
 CURRENT_PLATFORM: contextvars.ContextVar[str] = contextvars.ContextVar("current_platform", default="")  # naukri | linkedin
 
 _TYPES = {"apply result": "apply", "evaluated": "evaluated", "Q&A": "qa", "profile update finished": "update",
-          "run failed": "error", "challenge solved manually": "challenge_solved"}
+          "run failed": "error", "challenge solved manually": "challenge_solved", "agent step": "agent"}
 
 
 class EventBus:
