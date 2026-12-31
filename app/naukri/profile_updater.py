@@ -6,6 +6,7 @@ the headline/summary (variants YOU supply, all true) is enough to register as a 
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 from app.config import ProfileCfg, ProfileData, ProfileUpdateCfg, Settings
@@ -23,8 +24,18 @@ class ProfileUpdater:
         self.settings, self.repo, self.bc = settings, repo, settings.browser
 
     def _next_text(self, profile: str, key: str, variants: list[str], current: str) -> str | None:
-        idx = self.repo.kv_incr(f"rot:{profile}:{key}")
-        return rotate_text(variants, idx, base=current)
+        """>=2 variants: rotate through them. Otherwise the same words with a trailing '.' ADDED if the text on the page has none and REMOVED if it
+        has one, so every refresh differs from what is saved right now (a failed save can never leave the toggle out of step)."""
+        clean = [v.strip() for v in variants if v and v.strip()]
+        if len(clean) >= 2:
+            return rotate_text(variants, self.repo.kv_incr(f"rot:{profile}:{key}"), base=current)
+        base = (clean[0] if clean else current).strip()
+        if not base:
+            return None
+        cur, words = current.strip(), base.rstrip(".")
+        if words != cur.rstrip("."):  # the saved text is not the configured variant yet: write the variant itself
+            return words
+        return words if cur.endswith(".") else words + "."  # same words: flip the trailing period
 
     async def run(self, session: NaukriSession, profile: ProfileCfg, data: ProfileData,
                   cfg: ProfileUpdateCfg) -> dict[str, str]:
@@ -60,27 +71,90 @@ class ProfileUpdater:
         return results
 
     # ---- individual actions ------------------------------------------------ #
+    async def _load_lazy(self, page) -> None:  # noqa: ANN001
+        """Profile sections below the fold are rendered only once they scroll into view."""
+        for _ in range(6):
+            await page.mouse.wheel(0, 1500)
+            await page.wait_for_timeout(600)
+        await page.mouse.wheel(0, -12000)
+
+    async def _debug(self, page, label: str) -> None:  # noqa: ANN001
+        """Edit control missing: keep a screenshot + the page HTML (data/debug/naukri-*) so the selector can be fixed. Never fails a run."""
+        try:
+            folder = Path(self.settings.storage.data_dir) / "debug"
+            folder.mkdir(parents=True, exist_ok=True)
+            stem = folder / f"naukri-{label}-{int(time.time())}"
+            await page.screenshot(path=str(stem.with_suffix(".png")))
+            stem.with_suffix(".html").write_text(await page.content(), encoding="utf-8")
+            log.warning("saved a snapshot of the Naukri profile page for debugging: %s.(png|html)", stem)
+            old = sorted(folder.glob("naukri-*.html"), key=lambda f: f.stat().st_mtime)[:-6]
+            for h in old:
+                h.unlink(missing_ok=True)
+                h.with_suffix(".png").unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _open(self, icon) -> None:  # noqa: ANN001
+        try:
+            await human_click(self.bc, icon)
+        except Exception:  # noqa: BLE001 - some layouts keep the pencil "unstable"; a direct DOM click still opens the editor
+            await icon.evaluate("e => e.click()")
+
+    async def _caret_to_end(self, area) -> None:  # noqa: ANN001
+        await area.click()
+        await area.evaluate("e => { e.focus(); e.setSelectionRange(e.value.length, e.value.length) }")  # same on Windows, Mac and Linux
+
+    async def _confirm(self, page, area) -> str:  # noqa: ANN001
+        """The editor closes when Naukri accepted the text. Still open = rejected (the reason is shown under the box)."""
+        try:
+            await area.wait_for(state="hidden", timeout=8000)
+            return "done"
+        except Exception:  # noqa: BLE001
+            if await exists(page, "save_success", 2000):
+                return "done"
+            reason = ""
+            try:
+                reason = (await page.locator("[id$='_err']:visible").first.inner_text(timeout=1000)).strip()
+            except Exception:  # noqa: BLE001
+                pass
+            return "failed: the editor did not close after Save" + (f" ({reason[:80]})" if reason else "")
+
     async def _edit_text(self, session: NaukriSession, edit_key: str, area_key: str, save_key: str,
                          pname: str, rot_key: str, variants: list[str], touch_only: bool = False) -> str:
         page = session.page
         icon = await find(page, edit_key, 6000)
         if not icon:
+            await self._load_lazy(page)
+            icon = await find(page, edit_key, 6000)
+        if not icon:
+            await self._debug(page, edit_key)
             return "skipped: edit control not found"
-        await human_click(self.bc, icon)
-        area = await find(page, area_key, 5000)
+        await self._open(icon)
+        area = await find(page, area_key, 12000)  # the editor loads its content first
         if not area:
+            await self._debug(page, area_key)
             return "skipped: text area not found"
-        current = (await area.input_value()).strip()
+        raw = await area.input_value()
+        current = raw.strip()
         new = current if touch_only else self._next_text(pname, rot_key, variants, current)
         if not new:
             return "skipped: nothing to write (no variants and field empty)"
-        await human_type(self.bc, area, new)
+        if new == current:
+            pass  # saved as it is (touch)
+        elif raw == current and new == current + ".":  # the usual refresh: add ONE character at the end, leave every other character alone
+            await self._caret_to_end(area)
+            await area.press_sequentially(".", delay=60)
+        elif raw == current and current.endswith(".") and new == current.rstrip("."):
+            await self._caret_to_end(area)
+            for _ in range(len(current) - len(new)):
+                await area.press("Backspace")
+        else:
+            await human_type(self.bc, area, new)
         save = await find(page, save_key, 3000)
         if not save:
             return "skipped: save button not found"
         await human_click(self.bc, save)
-        await exists(page, "save_success", 4000)
-        return "done"
+        return await self._confirm(page, area)
 
     async def _headline(self, session: NaukriSession, profile: ProfileCfg, cfg: ProfileUpdateCfg,
                         touch_only: bool = False) -> str:
@@ -88,8 +162,6 @@ class ProfileUpdater:
                                      profile.name, "headline", cfg.headline_variants, touch_only)
 
     async def _summary(self, session: NaukriSession, profile: ProfileCfg, cfg: ProfileUpdateCfg) -> str:
-        if not cfg.summary_variants:
-            return "skipped: no summary_variants configured"
         return await self._edit_text(session, "summary_edit_icon", "summary_textarea", "summary_save",
                                      profile.name, "summary", cfg.summary_variants)
 

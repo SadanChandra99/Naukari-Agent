@@ -7,6 +7,9 @@ from app.ai.provider import LLMProvider
 from app.errors import LLMError
 
 
+FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest")
+
+
 class GeminiProvider(LLMProvider):
     name = "gemini"
 
@@ -25,18 +28,26 @@ class GeminiProvider(LLMProvider):
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": gen,
         }
-        url = f"{self.base_url}/v1beta/models/{self.model}:generateContent"
-        try:
-            r = await self._client.post(url, json=payload, headers={"x-goog-api-key": self.api_key})
-        except httpx.HTTPError as e:
-            raise LLMError(f"gemini unreachable: {type(e).__name__}") from e
-        if r.status_code != 200:
-            raise LLMError(f"gemini HTTP {r.status_code}: {r.text[:200]}")
-        try:
-            parts = r.json()["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts)
-        except (KeyError, IndexError, ValueError) as e:
-            raise LLMError("gemini: unexpected response shape (blocked or empty?)") from e
+        # A busy model (503 / 429 / 500) is common on the free tier: try the next model before giving up on this request.
+        last: LLMError | None = None
+        for model in dict.fromkeys([self.model, *FALLBACK_MODELS]):
+            url = f"{self.base_url}/v1beta/models/{model}:generateContent"
+            try:
+                r = await self._client.post(url, json=payload, headers={"x-goog-api-key": self.api_key}, timeout=40)
+            except httpx.HTTPError as e:
+                last = LLMError(f"gemini unreachable: {type(e).__name__}")
+                continue
+            if r.status_code in (429, 500, 502, 503, 504, 404):
+                last = LLMError(f"gemini HTTP {r.status_code} on {model}: {r.text[:120]}")
+                continue
+            if r.status_code != 200:
+                raise LLMError(f"gemini HTTP {r.status_code}: {r.text[:200]}")
+            try:
+                parts = r.json()["candidates"][0]["content"]["parts"]
+                return "".join(p.get("text", "") for p in parts)
+            except (KeyError, IndexError, ValueError) as e:
+                raise LLMError("gemini: unexpected response shape (blocked or empty?)") from e
+        raise last or LLMError("gemini: no model answered")
 
     async def aclose(self) -> None:
         await self._client.aclose()

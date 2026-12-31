@@ -122,6 +122,10 @@ class Repository:
         self._run("UPDATE qa_cache SET hits=hits+1 WHERE profile=? AND cache_key=?", (profile, key))
         return rows[0]["answer"]
 
+    def cache_clear(self, profile: str) -> None:
+        """Learned answers may embed old CTC / notice period / etc.: forget them whenever the user's preferences change."""
+        self._run("DELETE FROM qa_cache WHERE profile=?", (profile,))
+
     def cache_put(self, profile: str, key: str, question: str, answer: str, source: str) -> None:
         self._run("INSERT OR REPLACE INTO qa_cache(profile,cache_key,question,answer,source,created_at) "
                   "VALUES(?,?,?,?,?,?)", (profile, key, question, answer, source, self._now()))

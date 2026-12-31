@@ -19,12 +19,12 @@ from app.context import load_context
 from app.config import ProfileCfg, ProfileData, SearchCfg, Settings
 from app.db import models as m
 from app.db.repository import Repository
-from app.errors import BlockedError, ChallengeRequired, CircuitOpen, ConfigError, PageLoadError
+from app.errors import BlockedError, BrowserUnavailable, ChallengeRequired, CircuitOpen, ConfigError, PageLoadError
 from app.jobs import JobPosting
 from app.linkedin.runner import LinkedInRunner
 from app.linkedin.session import LinkedInSession
 from app.linkedin.session import ensure_login as li_login
-from app.naukri.browser import NaukriSession, set_stage
+from app.naukri.browser import NaukriSession, is_browser_fault, set_stage
 from app.naukri.job_apply import JobApplier
 from app.naukri.job_search import JobSearcher
 from app.naukri.login import ensure_login
@@ -35,6 +35,9 @@ from app.util import retry_async
 
 log = logging.getLogger(__name__)
 Kind = Literal["update", "search", "apply", "cycle", "all", "visibility", "linkedin", "both"]  # linkedin = LinkedIn search+apply; both = Naukri cycle + LinkedIn  # cycle = search+apply loop, no profile update
+
+
+APPLYING = ("cycle", "both", "apply")  # run kinds that apply to jobs: the profile is refreshed first when due
 
 
 @dataclass
@@ -97,7 +100,14 @@ class Agent:
             return self._failed(pname, kind, f"challenge: {e}")
         except ConfigError as e:
             return self._failed(pname, kind, f"config: {e}")
+        except BrowserUnavailable as e:  # our own setup problem (Chrome not running ...): never counts toward the circuit breaker
+            await self.notifier.notify("error", f"Browser not available ({kind}, {pname})", str(e))
+            return self._failed(pname, kind, f"browser: {e}")
         except Exception as e:  # noqa: BLE001 - global error handler
+            if is_browser_fault(e):  # the browser died / was closed under us / lost its connection: its fault, not the site's
+                log.error("browser fault during %s/%s: %s", pname, kind, e)
+                await self.notifier.notify("error", f"Browser problem ({kind}, {pname})", f"{type(e).__name__}: {e}")
+                return self._failed(pname, kind, f"browser: {type(e).__name__}: {str(e).split('Call log')[0].strip()[:300]}")
             log.exception("run failed", extra={"ctx": {"profile": pname, "kind": kind}})
             if breaker.record_failure(f"{type(e).__name__}: {e}"):
                 await self.notifier.notify("circuit_open", "Too many failures - pausing", f"{pname}: {e}")
@@ -117,12 +127,14 @@ class Agent:
             return await self._linkedin_cycle(profile, data, own_breaker=False)
         async with NaukriSession(self.s, profile) as session:
             await ensure_login(session, self.s, self.notifier)
-            if kind in ("update", "all"):
+            if kind in ("update", "all") or (kind in APPLYING and self.refresh_due(profile)):  # the profile is refreshed BEFORE any applying
                 parts.append(await self._update(session, profile, data))
             if kind in ("all", "cycle", "both"):
                 cycles = self.s.effective_search(profile).max_cycles_per_run
                 for n in range(1, cycles + 1):  # keep going while each cycle still applies to something
+                    profile, data, _ = self.s.live(profile, data)  # titles / locations / limits saved in the UI apply from THIS cycle on
                     parts.append(f"[cycle {n}] " + await self._search(session, profile, data))
+                    profile, data, _ = self.s.live(profile, data)
                     parts.append(await self._apply(session, profile, data))
                     if self._applied_var.get() == 0:
                         break
@@ -203,8 +215,17 @@ class Agent:
         return (f"visibility: {stats.jobs_scanned} listings scanned, your skills cover {plan['coverage_pct']}% of what they ask for, "
                 f"{len(plan['gaps'])} in-demand skills are not on your CV")
 
+    def refresh_due(self, profile: ProfileCfg) -> bool:
+        """Is this user's Naukri profile due for its tiny refresh? Every `refresh_every_minutes` (per user; 0 = before every run), measured from the
+        last refresh that actually saved something. Runs that apply to jobs call this first, whoever started them (button, repeat schedule)."""
+        every = self.s.effective_update(profile).refresh_every_minutes
+        last = float(self.repo.kv_get(f"profile_refreshed_at:{profile.name}", "0") or 0)
+        return every == 0 or time.time() - last >= every * 60 - 30  # 30 s of slack so a 30-min schedule refreshes every round
+
     async def _update(self, session: NaukriSession, profile: ProfileCfg, data: ProfileData) -> str:
         res = await self.updater.run(session, profile, data, self.s.effective_update(profile))
+        if any(v == "done" for v in res.values()):
+            self.repo.kv_set(f"profile_refreshed_at:{profile.name}", str(time.time()))  # a failed refresh is retried by the next run
         summary = ", ".join(f"{k}={v}" for k, v in res.items()) or "no actions enabled"
         return f"profile update: {summary}"
 
@@ -265,6 +286,7 @@ class Agent:
     async def _evaluate_new(self, page, profile: ProfileCfg, data: ProfileData, cfg: SearchCfg, new: list[JobPosting]) -> dict[str, int]:
         out = dict(queued=0, skipped=0, external=0)
         for job in new:
+            profile, data, cfg = self.s.live(profile, data)  # latest saved preferences for every job
             try:
                 await self.searcher.fetch_details(page, job)
             except PageLoadError as e:  # not recorded -> re-discovered and retried on the next search
@@ -326,6 +348,15 @@ class Agent:
         for row in queue:
             job = JobPosting(**{k: v for k, v in row["data"].items() if k in JobPosting.__dataclass_fields__})
             tag = f"{job.title} @ {job.company} (score {row['score']})"
+            profile, data, cfg = self.s.live(profile, data)  # preferences saved in the UI while this run is going apply to THIS job
+            if (why := self.matcher.preference_conflict(job, cfg)):
+                self.repo.set_job_status(profile.name, job.job_id, m.SKIPPED, f"{why} (your preferences changed)")
+                lines.append(f"[skipped] {tag} - {why}")
+                continue
+            if (cfg.max_applications_per_run and applied >= cfg.max_applications_per_run) or (
+                    cfg.max_applications_per_day and self.repo.count_applied_today(profile.name) >= cfg.max_applications_per_day):
+                lines.append("[stopped] a lower application limit was saved during this run")
+                break
             result = await (self._applier_var.get() or self.applier).apply(session.page, job, data, profile.name, profile.resume_path, cfg.apply_on_company_site,
                                               cfg.external_exclude_companies)
             self.repo.set_job_status(profile.name, job.job_id, result.status, result.reason)

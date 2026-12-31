@@ -102,6 +102,7 @@ def test_backend_down_is_a_clear_502_not_a_crash(tmp_path) -> None:
 def test_token_is_created_once_in_env_and_reused(tmp_path, monkeypatch) -> None:
     (tmp_path / ".env.example").write_text("# API_TOKEN=\nAPP_ENV=local\nAPI_TOKEN=\n")
     monkeypatch.setattr(ui, "ROOT", tmp_path)
+    monkeypatch.delenv("API_TOKEN", raising=False)  # other tests load the repo's .env into the process environment
     t1 = ui.ensure_token()
     assert len(t1) >= 24 and ui.ensure_token() == t1  # the container and the UI read the same value
     assert (tmp_path / ".env").read_text().count("API_TOKEN=") >= 1 and "APP_ENV=local" in (tmp_path / ".env").read_text()

@@ -79,7 +79,7 @@ async def run(args: argparse.Namespace) -> int:
     if settings.llm.provider == "ollama" or "ollama" in settings.llm.fallback_chain:
         from app.ai.ollama_manager import ensure_ollama
         await asyncio.to_thread(ensure_ollama, settings.llm.ollama.base_url, settings.llm.ollama.model)
-    llm = build_provider(settings.llm)
+    llm = build_provider(settings.llm, data_dir=settings.storage.data_dir, tz=settings.schedule.timezone)
     if args.llm_test:
         return await llm_test(llm, settings, profiles)
     repo = Repository(settings.storage.db_path, settings.schedule.timezone)

@@ -118,7 +118,7 @@ llm:
     model: llama-3.1-8b-instant
     api_key_env: GROQ_API_KEY
   gemini:                            # free tier; key in env GEMINI_API_KEY
-    model: gemini-2.5-flash
+    model: gemini-flash-latest
     api_key_env: GEMINI_API_KEY
   openai_compat:                     # LM Studio, OpenRouter (:free models), vLLM, ...
     base_url: http://localhost:1234/v1

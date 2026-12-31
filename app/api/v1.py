@@ -35,6 +35,7 @@ from app.optimizer.plan import apply_plan, load_plan
 from app.profile_store import ProfileParams, ProfileStore, params_schema, safe_name, set_field
 from app.runtime.events import EventBus
 from app.runtime.manager import RunManager, RunRejected
+from app.runtime.why import explain
 from app.scheduler import AgentScheduler
 
 MAX_CV_BYTES = 5 * 1024 * 1024
@@ -120,6 +121,12 @@ def selfcheck(settings: Settings) -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001
             ok = False
         checks.append({"name": "Ollama (local AI)", "ok": ok, "fix": "install from https://ollama.com and start it, or choose another LLM"})
+    if prov == "claude_cli" or "claude_cli" in settings.llm.fallback_chain:
+        from app.ai.claude_cli import status as claude_status
+        st = claude_status(settings.llm.claude_cli, settings.storage.data_dir, settings.schedule.timezone)
+        checks.append({"name": "Claude CLI", "ok": st["mode"] != "missing",
+                       "fix": "install Claude Code and run `claude` once to sign in; inside Docker/Podman start the bridge on your computer "
+                              "(python scripts/claude_bridge.py) and put its address and token in Settings"})
     for p in ("groq", "gemini"):
         if prov == p or p in settings.llm.fallback_chain:
             env = getattr(settings.llm, p).api_key_env
@@ -181,9 +188,11 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
 
     def card(name: str) -> dict[str, Any]:
         r = store.read(name)
+        by_platform = {p: repo.platform_stats(name, p) for p in ("naukri", "linkedin")}
         return {"name": name, "display_name": r["display_name"], "status": manager.status_of(name),
                 "status_naukri": manager.status_of(name, "naukri"), "status_linkedin": manager.status_of(name, "linkedin"),
-                "by_platform": {p: repo.platform_stats(name, p) for p in ("naukri", "linkedin")},
+                "by_platform": by_platform,
+                "why": {p: explain(settings, manager, name, p, by_platform[p]) for p in ("naukri", "linkedin")},
                 "gmail_connected": (store.folder(name) / "gmail_state.json").exists(),
                 "paused": name in scheduler.paused_profiles, "values": r["values"], "defaulted": r["defaulted"],
                 "credentials": store.credentials_status(name), "stats": repo.profile_stats(name)}
@@ -194,6 +203,11 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         return {"status": "ok", "version": __version__}
 
     # ---- system ----------------------------------------------------------------- #
+    @prot.post("/system/quiesce")
+    async def quiesce() -> dict:
+        """Used by `naukri-agent stop`: end every run and the repeat schedule cleanly (browser windows closed) before the browser and container are stopped."""
+        return await manager.quiesce()
+
     @prot.get("/version")
     async def version() -> dict:
         return {"version": __version__, "env": settings.app_env, "max_parallel_profiles": settings.runtime.max_parallel_profiles}
@@ -206,6 +220,7 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     @prot.get("/settings")
     async def get_settings() -> dict:
         from app import app_settings as ui
+        from app.ai.claude_cli import status as claude_status
         from app.config import detect_timezone
 
         d = settings.storage.data_dir
@@ -214,8 +229,13 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
                            "llm.groq.model": settings.llm.groq.model, "llm.gemini.model": settings.llm.gemini.model,
                            "llm.openai_compat.base_url": settings.llm.openai_compat.base_url,
                            "llm.openai_compat.model": settings.llm.openai_compat.model,
+                           "llm.claude_cli.command": settings.llm.claude_cli.command, "llm.claude_cli.model": settings.llm.claude_cli.model,
+                           "llm.claude_cli.bridge_url": settings.llm.claude_cli.bridge_url,
+                           "llm.claude_cli.daily_limit": settings.llm.claude_cli.daily_limit,
+                           "llm.claude_cli.max_parallel": settings.llm.claude_cli.max_parallel,
                            "browser.headless": settings.browser.headless, "schedule.timezone": settings.schedule.timezone},
                 "saved": sorted(ui.flat(d)), "secrets": ui.secrets_set(d), "detected_timezone": detect_timezone(),
+                "claude_cli": claude_status(settings.llm.claude_cli, d, settings.schedule.timezone),
                 "headless_locked": settings.app_env == "cloud" and os.environ.get("VNC") != "1"}
 
     @prot.put("/settings")
@@ -233,6 +253,21 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         except ConfigError as e:
             raise HTTPException(422, str(e)) from e
         return {"restart_needed": bool(restart), **await get_settings()}
+
+    @prot.post("/settings/llm/test")
+    async def llm_test() -> dict:
+        """One tiny real call through the saved AI settings, so the user can see that the chosen provider works (a Claude CLI call counts toward its daily limit)."""
+        from app.ai.provider import build_provider
+
+        try:
+            llm = await asyncio.to_thread(build_provider, settings.llm, None, data_dir=settings.storage.data_dir, tz=settings.schedule.timezone)
+            try:
+                reply = await asyncio.wait_for(llm.complete("You are a terse assistant.", "Reply with exactly: OK"), timeout=150)
+            finally:
+                await llm.aclose()
+        except Exception as e:  # noqa: BLE001 - shown to the user as text
+            return {"ok": False, "provider": settings.llm.provider, "error": f"{type(e).__name__}: {e}"[:400]}
+        return {"ok": True, "provider": settings.llm.provider, "reply": reply.strip()[:200]}
 
     @prot.delete("/settings/secrets/{name}", status_code=204)
     async def delete_secret(name: str) -> None:
@@ -317,7 +352,8 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
     async def update_profile(name: str, params: ProfileParams) -> dict:
         n = need(name)
         store.update(n, params)
-        manager.refresh_settings()  # takes effect on the next run, no restart
+        manager.refresh_settings()  # takes effect immediately, also for a run in progress (its next job), no restart
+        repo.cache_clear(n)  # learned answers may contain the old values
         return card(n)
 
     @prot.delete("/profiles/{name}")
@@ -634,6 +670,9 @@ def create_v1(settings: Settings, scheduler: AgentScheduler, repo: Repository, b
         async def spa(path: str) -> Response:
             f = (static_dir / path).resolve()
             if path and static_dir.resolve() in f.parents and f.is_file():
-                return FileResponse(f)
-            return FileResponse(static_dir / "index.html")
+                if f.parent.name == "assets":  # file names carry a content hash: safe to keep for a long time
+                    return FileResponse(f, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+                return FileResponse(f, headers={"Cache-Control": "no-cache"})
+            # index.html names the current JS bundle: always re-check it, or a browser keeps showing the old UI after an update
+            return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
     return app

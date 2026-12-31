@@ -7,6 +7,14 @@
 # Generate:  base64 -w0 config/config.yaml   (macOS: base64 -i config/config.yaml)
 set -e
 
+# The image carries the small program that end users run on THEIR computer (it starts Chromium + this container). It prints itself:
+#   docker run --rm <image> host-launcher | sh              (macOS / Linux)
+#   docker run --rm <image> host-launcher-ps1 | Out-String | iex         (Windows PowerShell)
+case "${1:-}" in
+  host-launcher)     exec sed "s|__DEFAULT_IMAGE__|${NAUKRI_IMAGE_NAME:-naukri-agent:latest}|" /app/launcher/naukri-agent.sh ;;
+  host-launcher-ps1) exec sed "s|__DEFAULT_IMAGE__|${NAUKRI_IMAGE_NAME:-naukri-agent:latest}|" /app/launcher/naukri-agent.ps1 ;;
+esac
+
 decode() { printf '%s' "$1" | base64 -d; }
 
 # ---- first start: everything the app needs is created here, so `docker run` / `docker compose up` works with ZERO setup -------------------
@@ -26,6 +34,7 @@ echo "================================================================"
 echo "  Naukri Agent is starting"
 echo "  Open:          http://localhost:${DASHBOARD_HOST_PORT:-8742}"
 echo "  Access token:  $API_TOKEN"
+echo "  Signed-in link: http://localhost:${DASHBOARD_HOST_PORT:-8742}/#token=$API_TOKEN"
 if [ "${VNC:-0}" = "1" ]; then echo "  Live browser:  http://localhost:${VNC_HOST_PORT:-6080}/vnc.html?autoconnect=1&resize=scale"; fi
 echo "================================================================"
 echo

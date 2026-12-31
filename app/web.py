@@ -50,7 +50,7 @@ def make_llm(settings):  # noqa: ANN001, ANN201
         from app.ai.ollama_manager import choose_model, resolve_ollama_url
         settings.llm.ollama.base_url = resolve_ollama_url(settings.llm.ollama.base_url)
         settings.llm.ollama.model = choose_model(settings.llm.ollama.base_url, settings.llm.ollama.model)
-    return build_provider(settings.llm)
+    return build_provider(settings.llm, data_dir=settings.storage.data_dir, tz=settings.schedule.timezone)
 
 
 def build_app():
@@ -96,19 +96,61 @@ def build_app():
                 await old.aclose()
         return fresh.schedule.timezone != old_tz
 
-    return create_v1(settings, scheduler, repo, bus, manager, token, ROOT / "frontend" / "dist", lifespan, reload_machine_settings)
+    app = create_v1(settings, scheduler, repo, bus, manager, token, ROOT / "frontend" / "dist", lifespan, reload_machine_settings)
+
+    async def graceful_stop() -> None:
+        """Stop the schedule, cancel every run (each closes its own browser windows) and wait for that to finish."""
+        scheduler.stop()
+        await manager.shutdown()
+
+    app.state.graceful_stop = graceful_stop
+    return app
+
+
+STOP_GRACE_SECONDS = 45  # keep below the container's stop_grace_period (docker-compose.yml: 60s)
+
+
+def make_server(app, host: str, port: int):  # noqa: ANN001, ANN201
+    """uvicorn server that, on SIGINT/SIGTERM (Ctrl+C, `docker/podman stop|down`), first stops all running work and closes the browsers,
+    and only then shuts the web server down. A second signal quits immediately."""
+    import uvicorn
+
+    class GracefulServer(uvicorn.Server):
+        _stopping = False
+
+        def handle_exit(self, sig, frame) -> None:  # noqa: ANN001
+            if self._stopping:  # second Ctrl+C: do not wait any longer
+                self.force_exit = self.should_exit = True
+                return
+            self._stopping = True
+            log.info("stop requested: stopping all runs and closing the browsers first (Ctrl+C again to quit at once)")
+            self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._drain()))
+
+        async def _drain(self) -> None:
+            try:
+                await asyncio.wait_for(app.state.graceful_stop(), timeout=STOP_GRACE_SECONDS)
+                log.info("all runs stopped and browsers closed; shutting down")
+            except Exception as e:  # noqa: BLE001
+                log.warning("could not stop everything cleanly (%s); shutting down anyway", type(e).__name__)
+            finally:
+                self.should_exit = True
+
+        async def serve(self, sockets=None) -> None:  # noqa: ANN001
+            self._loop = asyncio.get_running_loop()
+            await super().serve(sockets)
+
+    # timeout_graceful_shutdown: open browser tabs holding the live-event stream must not keep the server (and the container) alive
+    return GracefulServer(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5))
 
 
 def main() -> int:
-    import uvicorn
-
     if sys.platform == "win32":  # Playwright starts the browser as a subprocess: that needs the Proactor loop (the selector loop cannot)
         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
     host, port = os.environ.get("WEB_HOST", "127.0.0.1"), int(os.environ.get("WEB_PORT", "8742"))
     token = ensure_api_token()
     print(f"\n  Naukri Agent backend: http://{host}:{port}   (API docs: /api/docs)\n  Access token: {token}\n")
-    uvicorn.run(build_app(), host=host, port=port, log_level="warning")
+    make_server(build_app(), host, port).run()
     return 0
 
 

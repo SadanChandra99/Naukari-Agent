@@ -12,6 +12,7 @@ names the environment variable to read them from.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 from pathlib import Path
@@ -96,7 +97,7 @@ class ScheduleCfg(_Base):
 # --------------------------------------------------------------------------- #
 class UpdateActions(_Base):
     edit_headline: bool = True
-    update_summary: bool = False
+    update_summary: bool = True  # same trailing-'.' toggle as the headline, on the profile summary
     add_skills: bool = False
     remove_skills: bool = False
     reupload_resume: bool = False
@@ -112,8 +113,8 @@ class ProfileUpdateCfg(_Base):
     # Only skills that also appear in profile_data.yaml are ever added.
     skills_to_add: list[str] = []
     skills_to_remove: list[str] = []
-    # In a repeat schedule the Naukri profile is refreshed (tiny edit -> "recently updated" for recruiters) BEFORE applying, at most this
-    # often. 30 = at least every 30 min; 0 = before every round. Rounds sooner than this just search and apply.
+    # The Naukri profile is refreshed (tiny edit -> "recently updated" for recruiters) BEFORE any run applies to jobs, at most this often,
+    # per user. 30 = every 30 min; 0 = before every run. Runs sooner than this just search and apply.
     refresh_every_minutes: int = Field(30, ge=0, le=1440)
 
 
@@ -192,7 +193,7 @@ def _groq() -> ProviderCfg:
 
 
 def _gemini() -> ProviderCfg:
-    return ProviderCfg(base_url="https://generativelanguage.googleapis.com", model="gemini-2.5-flash",
+    return ProviderCfg(base_url="https://generativelanguage.googleapis.com", model="gemini-flash-latest",
                        api_key_env="GEMINI_API_KEY")
 
 
@@ -201,9 +202,20 @@ def _compat() -> ProviderCfg:
                        api_key_env="OPENAI_COMPAT_API_KEY")
 
 
+class ClaudeCliCfg(_Base):
+    """The user's own Claude CLI (no API key). bridge_url is for an agent inside a container: scripts/claude_bridge.py on the host."""
+    command: str = "claude"  # a name on PATH or a full path
+    model: str = ""  # empty = the CLI's own default
+    max_parallel: int = Field(2, ge=1, le=8)  # simultaneous `claude` processes
+    daily_limit: int = Field(200, ge=0)  # Claude calls per day; 0 = unlimited
+    call_timeout_seconds: float = Field(120, ge=30)
+    bridge_url: str = ""  # e.g. http://host.docker.internal:9324
+    api_key_env: str = "CLAUDE_BRIDGE_TOKEN"  # the bridge's secret
+
+
 class LLMCfg(_Base):
-    provider: Literal["ollama", "groq", "gemini", "openai_compat", "none"] = "ollama"
-    fallback_chain: list[Literal["ollama", "groq", "gemini", "openai_compat"]] = []
+    provider: Literal["ollama", "groq", "gemini", "openai_compat", "claude_cli", "none"] = "ollama"
+    fallback_chain: list[Literal["ollama", "groq", "gemini", "openai_compat", "claude_cli"]] = []
     timeout_seconds: float = 60
     retries: int = 2
     temperature: float = 0.1
@@ -211,6 +223,7 @@ class LLMCfg(_Base):
     groq: ProviderCfg = Field(default_factory=_groq)
     gemini: ProviderCfg = Field(default_factory=_gemini)
     openai_compat: ProviderCfg = Field(default_factory=_compat)
+    claude_cli: ClaudeCliCfg = Field(default_factory=ClaudeCliCfg)
 
 
 class QACfg(_Base):
@@ -566,6 +579,26 @@ class Settings(_Base):
     def effective_search(self, profile: ProfileCfg) -> SearchCfg:
         merged = deep_merge(self.search.model_dump(), profile.search)
         return SearchCfg(**merged)
+
+    def live(self, profile: ProfileCfg, data: ProfileData | None = None) -> tuple[ProfileCfg, ProfileData, SearchCfg]:
+        """The user's CURRENT saved preferences (CTC, notice period, excluded companies, limits ...). Long runs call this before every job, so a
+        change saved in the web UI applies to the very next job without restarting. If the files are mid-write or invalid, the previous values stay."""
+        cur = next((p for p in self.profiles if p.name == profile.name), profile)
+        try:
+            fresh = self.load_profile_data(cur)
+        except Exception:  # noqa: BLE001 - keep working with what we had
+            fresh = data
+        if fresh is None:
+            fresh = self.load_profile_data(cur)
+        try:
+            cfg = self.effective_search(cur)
+        except Exception:  # noqa: BLE001
+            cfg = self.effective_search(profile)
+        if data is not None:
+            changed = sorted(k for k, v in fresh.model_dump().items() if v != data.model_dump().get(k))
+            if changed:
+                logging.getLogger(__name__).info("preferences reloaded", extra={"ctx": {"profile": cur.name, "changed": changed}})
+        return cur, fresh, cfg
 
     def effective_update(self, profile: ProfileCfg) -> ProfileUpdateCfg:
         return ProfileUpdateCfg(**deep_merge(self.profile_update.model_dump(), profile.profile_update))

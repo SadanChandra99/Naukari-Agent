@@ -61,6 +61,8 @@ class LinkedInRunner:
     async def _evaluate(self, page, profile: ProfileCfg, data: ProfileData, base: SearchCfg, cfg: SearchCfg, new: list[JobPosting]) -> dict[str, int]:
         out = dict(queued=0, skipped=0)
         for job in new:
+            profile, data, base = self.s.live(profile, data)  # latest saved preferences for every job
+            cfg = li_cfg(base, data)
             try:
                 await self.searcher.enrich(page, job)
             except BlockedError:
@@ -181,6 +183,15 @@ class LinkedInRunner:
         for row in queue:
             job = JobPosting(**{k: v for k, v in row["data"].items() if k in JobPosting.__dataclass_fields__})
             tag = f"{job.title} @ {job.company} (score {row['score']})"
+            profile, data, cfg = self.s.live(profile, data)  # preferences saved in the UI mid-run apply to this job
+            if (why := self.matcher.preference_conflict(job, cfg)):
+                self.repo.set_job_status(profile.name, job.job_id, m.SKIPPED, f"{why} (your preferences changed)")
+                lines.append(f"[skipped] {tag} - {why}")
+                continue
+            if (cfg.li_max_applications_per_run and applied >= cfg.li_max_applications_per_run) or (
+                    cfg.li_max_applications_per_day and self.repo.count_applied_today(profile.name, "linkedin") >= cfg.li_max_applications_per_day):
+                lines.append("[stopped] a lower application limit was saved during this run")
+                break
             set_stage("linkedin:apply")
             try:
                 engine = easy if job.apply_type == "easy_apply" else handoff
@@ -192,6 +203,8 @@ class LinkedInRunner:
             except (BlockedError, ChallengeRequired):
                 raise
             except Exception as e:  # noqa: BLE001 - one slow / broken company site must never end the run for the other jobs
+                if not session.browser.is_connected():  # the browser itself is gone: end the run (the manager restarts it) instead of failing every queued job
+                    raise
                 msg = str(e).split("Call log")[0].strip()[:160]
                 res = ApplyResult(m.FAILED, f"company site problem: {type(e).__name__}: {msg}")
                 try:  # the page may be stuck on the dead site: get back to a clean LinkedIn page

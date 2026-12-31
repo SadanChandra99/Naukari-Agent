@@ -57,6 +57,7 @@ export const api = {
   settings: () => request<MachineSettings>('/settings'),
   saveSettings: (values: Record<string, unknown>, secrets: Record<string, string> = {}) =>
     request<MachineSettings>('/settings', json('PUT', { values, secrets })),
+  testLlm: () => request<{ ok: boolean; provider: string; reply?: string; error?: string }>('/settings/llm/test', json('POST')),
   deleteSecret: (name: string) => request<void>(`/settings/secrets/${name}`, json('DELETE')),
   profiles: () => request<ProfileCard[]>('/profiles'),
   profile: (n: string) => request<ProfileCard>(`/profiles/${n}`),

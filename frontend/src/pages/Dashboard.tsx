@@ -5,7 +5,7 @@ import { usePoll } from '../lib/usePoll'
 import { useEvents } from '../lib/useEvents'
 import { Avatar, Empty, StatusBadge, useToast } from '../components/ui'
 import ScheduleBanner from '../components/ScheduleBanner'
-import type { Platform, ProfileCard, Status } from '../lib/types'
+import type { Platform, ProfileCard, Status, Why } from '../lib/types'
 
 const ACTIVE = ['queued', 'running', 'needs_human']
 const SITES: { id: Platform; label: string }[] = [{ id: 'naukri', label: 'Naukri' }, { id: 'linkedin', label: 'LinkedIn' }]
@@ -13,6 +13,19 @@ const statusOf = (p: ProfileCard, site: Platform): Status => (site === 'linkedin
 const liReady = (p: ProfileCard) => Boolean(p.values.li_enabled) && p.credentials.linkedin_email_set && p.credentials.linkedin_password_set
 const naukriReady = (p: ProfileCard) => p.credentials.email_set && p.credentials.password_set
 const ready = (p: ProfileCard, site: Platform) => (site === 'linkedin' ? liReady(p) : naukriReady(p))
+
+const WHY_STYLE: Record<Why['level'], string> = {
+  ok: 'bg-emerald-50 text-emerald-900 dark:bg-emerald-900/30 dark:text-emerald-100',
+  info: 'bg-slate-50 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
+  warn: 'bg-amber-50 text-amber-900',
+  error: 'bg-red-50 text-red-800',
+}
+
+function WhyLine({ why }: { why?: Why }) {
+  if (!why) return null
+  const next = why.next_run_at ? ` Next round: ${new Date(why.next_run_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''
+  return <p className={`rounded p-2 text-xs ${WHY_STYLE[why.level]}`} role="status" aria-label="Why the agent is not applying">{why.text}{next}</p>
+}
 
 function Card({ p, site, onChange }: { p: ProfileCard; site: Platform; onChange: () => void }) {
   const toast = useToast()
@@ -35,6 +48,7 @@ function Card({ p, site, onChange }: { p: ProfileCard; site: Platform; onChange:
         </div>
         <StatusBadge status={liOff ? 'disabled' : p.paused && !busy ? 'paused' : status} />
       </div>
+      {!liOff && <WhyLine why={p.why?.[site]} />}
       {liOff ? (
         <p className="rounded bg-slate-50 p-3 text-sm text-slate-600 dark:bg-slate-700 dark:text-slate-200">
           LinkedIn is off for this user. <Link className="underline" to={`/users/${p.name}/edit`}>Turn it on</Link> (Edit user, LinkedIn).
