@@ -56,7 +56,8 @@ class FallbackProvider(LLMProvider):
                     timeout=self.timeout)
             try:
                 return await retry_async(call, retries=self.retries, base=1.5, label=f"llm:{p.name}",
-                                         retry_on=(LLMError, asyncio.TimeoutError, httpx.HTTPError))
+                                         retry_on=(LLMError, asyncio.TimeoutError, httpx.HTTPError),
+                                         no_retry=(LLMUnavailable,))  # "limit reached / not installed" will not fix itself in 3 seconds: go to the next provider
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{p.name}: {type(e).__name__}: {e}")
                 log.warning("LLM provider %s failed, trying next", p.name)
@@ -85,8 +86,10 @@ def extract_json(text: str) -> dict[str, Any]:
     return obj
 
 
-def build_provider(cfg: LLMCfg, env: Mapping[str, str] | None = None) -> LLMProvider:
-    """Build primary + fallback chain. Providers missing an API key are skipped with a warning."""
+def build_provider(cfg: LLMCfg, env: Mapping[str, str] | None = None, *, data_dir: str | os.PathLike[str] | None = None,
+                   tz: str = "UTC") -> LLMProvider:
+    """Build primary + fallback chain. Providers missing an API key are skipped with a warning.
+    data_dir / tz: where the Claude CLI's daily call count is kept, and whose midnight resets it."""
     from app.ai.gemini import GeminiProvider
     from app.ai.groq import GroqProvider
     from app.ai.ollama import OllamaProvider
@@ -100,6 +103,15 @@ def build_provider(cfg: LLMCfg, env: Mapping[str, str] | None = None) -> LLMProv
 
     providers: list[LLMProvider] = []
     for n in names:
+        if n == "claude_cli":
+            from app.ai import claude_run
+            from app.ai.claude_cli import ClaudeCliProvider, DailyBudget, usage_path
+            if not cfg.claude_cli.bridge_url and not claude_run.find(cfg.claude_cli.command):
+                log.warning("LLM provider 'claude_cli' skipped: the '%s' command was not found (install Claude Code, or set a bridge address)",
+                            cfg.claude_cli.command)
+                continue
+            providers.append(ClaudeCliProvider(cfg.claude_cli, env.get(cfg.claude_cli.api_key_env, ""), DailyBudget(usage_path(data_dir), tz)))
+            continue
         pc = getattr(cfg, n)
         key = env.get(pc.api_key_env, "") if pc.api_key_env else ""
         if pc.api_key_env and not key and n in ("groq", "gemini"):

@@ -203,6 +203,8 @@ class LinkedInRunner:
             except (BlockedError, ChallengeRequired):
                 raise
             except Exception as e:  # noqa: BLE001 - one slow / broken company site must never end the run for the other jobs
+                if not session.browser.is_connected():  # the browser itself is gone: end the run (the manager restarts it) instead of failing every queued job
+                    raise
                 msg = str(e).split("Call log")[0].strip()[:160]
                 res = ApplyResult(m.FAILED, f"company site problem: {type(e).__name__}: {msg}")
                 try:  # the page may be stuck on the dead site: get back to a clean LinkedIn page

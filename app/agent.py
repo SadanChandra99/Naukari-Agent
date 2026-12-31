@@ -24,7 +24,7 @@ from app.jobs import JobPosting
 from app.linkedin.runner import LinkedInRunner
 from app.linkedin.session import LinkedInSession
 from app.linkedin.session import ensure_login as li_login
-from app.naukri.browser import NaukriSession, set_stage
+from app.naukri.browser import NaukriSession, is_browser_fault, set_stage
 from app.naukri.job_apply import JobApplier
 from app.naukri.job_search import JobSearcher
 from app.naukri.login import ensure_login
@@ -104,6 +104,10 @@ class Agent:
             await self.notifier.notify("error", f"Browser not available ({kind}, {pname})", str(e))
             return self._failed(pname, kind, f"browser: {e}")
         except Exception as e:  # noqa: BLE001 - global error handler
+            if is_browser_fault(e):  # the browser died / was closed under us / lost its connection: its fault, not the site's
+                log.error("browser fault during %s/%s: %s", pname, kind, e)
+                await self.notifier.notify("error", f"Browser problem ({kind}, {pname})", f"{type(e).__name__}: {e}")
+                return self._failed(pname, kind, f"browser: {type(e).__name__}: {str(e).split('Call log')[0].strip()[:300]}")
             log.exception("run failed", extra={"ctx": {"profile": pname, "kind": kind}})
             if breaker.record_failure(f"{type(e).__name__}: {e}"):
                 await self.notifier.notify("circuit_open", "Too many failures - pausing", f"{pname}: {e}")

@@ -5,7 +5,8 @@ import type { MachineSettings } from '../lib/types'
 
 const PROVIDERS: Record<string, string> = {
   ollama: 'Ollama (free, runs on this computer)', groq: 'Groq (free tier, needs a key)', gemini: 'Google Gemini (needs a key)',
-  openai_compat: 'OpenAI-compatible server (LM Studio, OpenRouter...)', none: 'No AI (rules only)',
+  openai_compat: 'OpenAI-compatible server (LM Studio, OpenRouter...)',
+  claude_cli: 'Claude (uses your own Claude CLI, no API key)', none: 'No AI (rules only)',
 }
 const KEYS: Record<string, { secret: string; label: string; model: string }> = {
   groq: { secret: 'GROQ_API_KEY', label: 'Groq API key', model: 'llm.groq.model' },
@@ -13,27 +14,69 @@ const KEYS: Record<string, { secret: string; label: string; model: string }> = {
   openai_compat: { secret: 'OPENAI_COMPAT_API_KEY', label: 'API key (if the server needs one)', model: 'llm.openai_compat.model' },
 }
 
+type SetFn = (k: string, v: string | boolean | number | string[]) => void
+
+function ClaudeFields({ s, text, set, bridgeToken, setBridgeToken }: { s: MachineSettings; text: (k: string) => string; set: SetFn; bridgeToken: string; setBridgeToken: (v: string) => void }) {
+  const c = s.claude_cli
+  const num = (k: string) => text(k)
+  return (<>
+    <p className="rounded bg-slate-50 p-2 text-xs dark:bg-slate-700" role="status">
+      {c?.mode === 'local' && <>Found the Claude CLI at <code>{c.path}</code>. </>}
+      {c?.mode === 'bridge' && <>Using the bridge on your computer. </>}
+      {c?.mode === 'missing' && <b className="text-red-700">The Claude CLI was not found. Install Claude Code and run <code>claude</code> once to sign in, or (Docker/Podman) start <code>python scripts/claude_bridge.py</code> on your computer and fill the bridge fields below. </b>}
+      Used today: <b>{c?.used_today ?? 0}</b>{c && c.daily_limit > 0 ? <> of <b>{c.daily_limit}</b></> : ' (no daily limit)'}.
+    </p>
+    <label className="block text-sm">Daily limit (Claude calls per day, 0 = no limit)
+      <input className="input mt-1 w-full" type="number" min={0} value={num('llm.claude_cli.daily_limit')} onChange={(e) => set('llm.claude_cli.daily_limit', e.target.value)} />
+    </label>
+    <p className="text-xs">When the limit is reached the agent stops calling Claude for the rest of the day (it falls back to the next AI, or to rules) and continues tomorrow. Each screening question or borderline job is one call; they use your own Claude plan.</p>
+    <label className="block text-sm">Model (empty = the CLI's default)
+      <input className="input mt-1 w-full" value={text('llm.claude_cli.model')} onChange={(e) => set('llm.claude_cli.model', e.target.value)} />
+    </label>
+    <label className="block text-sm">Simultaneous Claude calls
+      <input className="input mt-1 w-full" type="number" min={1} max={8} value={num('llm.claude_cli.max_parallel')} onChange={(e) => set('llm.claude_cli.max_parallel', e.target.value)} />
+    </label>
+    <label className="block text-sm">Command (when running directly on this computer)
+      <input className="input mt-1 w-full" value={text('llm.claude_cli.command')} onChange={(e) => set('llm.claude_cli.command', e.target.value)} />
+    </label>
+    <label className="block text-sm">Bridge address (only inside Docker/Podman, e.g. http://host.docker.internal:9324)
+      <input className="input mt-1 w-full" value={text('llm.claude_cli.bridge_url')} onChange={(e) => set('llm.claude_cli.bridge_url', e.target.value)} />
+    </label>
+    <label className="block text-sm">Bridge token {s.secrets.CLAUDE_BRIDGE_TOKEN && <span className="text-green-700">(saved)</span>}
+      <input className="input mt-1 w-full" type="password" autoComplete="off" placeholder={s.secrets.CLAUDE_BRIDGE_TOKEN ? 'leave empty to keep the saved token' : 'printed by claude_bridge.py'} value={bridgeToken} onChange={(e) => setBridgeToken(e.target.value)} />
+    </label>
+    <p className="text-xs text-amber-700">Privacy: the prompts contain CV and job text. They are sent to Anthropic through your own Claude account, like any hosted AI. The call has every tool switched off.</p>
+  </>)
+}
+
 export default function Settings() {
   const toast = useToast()
   const [s, setS] = useState<MachineSettings | null>(null)
-  const [vals, setVals] = useState<Record<string, string | boolean | string[]>>({})
+  const [vals, setVals] = useState<Record<string, string | boolean | number | string[]>>({})
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
+  const [bridgeToken, setBridgeToken] = useState('')
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null)
   const load = useCallback(() => api.settings().then((r) => { setS(r); setVals(r.values) }).catch((e) => toast('err', e.message)), [toast])
   useEffect(() => { void load() }, [load])
   if (!s) return <p className="p-4">Loading…</p>
 
   const provider = String(vals['llm.provider'])
-  const set = (k: string, v: string | boolean | string[]) => setVals((p) => ({ ...p, [k]: v }))
+  const set = (k: string, v: string | boolean | number | string[]) => setVals((p) => ({ ...p, [k]: v }))
   const text = (k: string) => String(vals[k] ?? '')
   const keyInfo = KEYS[provider]
 
   const save = async () => {
     setBusy(true)
     try {
-      const changed = Object.fromEntries(Object.entries(vals).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(s.values[k])))
-      const r = await api.saveSettings(changed, keyInfo && key ? { [keyInfo.secret]: key } : {})
-      setS(r); setVals(r.values); setKey('')
+      const whole = (v: unknown, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.floor(Number(v) || 0)))
+      const clean: Record<string, string | boolean | number | string[]> = { ...vals }  // number boxes hold text while typing; send whole numbers
+      if ('llm.claude_cli.daily_limit' in clean) clean['llm.claude_cli.daily_limit'] = whole(clean['llm.claude_cli.daily_limit'], 0, 100000)
+      if ('llm.claude_cli.max_parallel' in clean) clean['llm.claude_cli.max_parallel'] = whole(clean['llm.claude_cli.max_parallel'], 1, 8)
+      const changed = Object.fromEntries(Object.entries(clean).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(s.values[k])))
+      const secrets: Record<string, string> = { ...(keyInfo && key ? { [keyInfo.secret]: key } : {}), ...(bridgeToken ? { CLAUDE_BRIDGE_TOKEN: bridgeToken } : {}) }
+      const r = await api.saveSettings(changed, secrets)
+      setS(r); setVals(r.values); setKey(''); setBridgeToken('')
       toast('ok', r.restart_needed ? 'Saved. Restart the backend for the time zone to apply.' : 'Saved and applied.')
     } catch (e) { toast('err', (e as Error).message) } finally { setBusy(false) }
   }
@@ -67,6 +110,16 @@ export default function Settings() {
           <label className="block text-sm">Server address
             <input className="input mt-1 w-full" value={text('llm.openai_compat.base_url')} onChange={(e) => set('llm.openai_compat.base_url', e.target.value)} />
           </label>
+        )}
+        {provider === 'claude_cli' && <ClaudeFields s={s} text={text} set={set} bridgeToken={bridgeToken} setBridgeToken={setBridgeToken} />}
+        {provider !== 'none' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn-secondary text-xs" onClick={async () => {
+              setTest(null)
+              try { const r = await api.testLlm(); setTest({ ok: r.ok, text: r.ok ? `Works: the AI replied "${r.reply}"` : `Did not work: ${r.error}` }) } catch (e) { setTest({ ok: false, text: (e as Error).message }) }
+            }}>Test the saved AI settings</button>
+            {test && <span className={`text-xs ${test.ok ? 'text-green-700' : 'text-red-700'}`} role="status">{test.text}</span>}
+          </div>
         )}
         {keyInfo && (<>
           <label className="block text-sm">Model name

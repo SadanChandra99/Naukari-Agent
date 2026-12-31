@@ -50,7 +50,7 @@ def make_llm(settings):  # noqa: ANN001, ANN201
         from app.ai.ollama_manager import choose_model, resolve_ollama_url
         settings.llm.ollama.base_url = resolve_ollama_url(settings.llm.ollama.base_url)
         settings.llm.ollama.model = choose_model(settings.llm.ollama.base_url, settings.llm.ollama.model)
-    return build_provider(settings.llm)
+    return build_provider(settings.llm, data_dir=settings.storage.data_dir, tz=settings.schedule.timezone)
 
 
 def build_app():

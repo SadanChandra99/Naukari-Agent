@@ -9,7 +9,9 @@ RUN npm run build
 # ---- stage 2: backend (serves the API and the built UI on one port) ----
 FROM python:3.12-slim-bookworm
 
-ENV WEB_HOST=0.0.0.0 \
+ARG IMAGE_NAME=naukri-agent:latest
+ENV NAUKRI_IMAGE_NAME=$IMAGE_NAME \
+    WEB_HOST=0.0.0.0 \
     WEB_PORT=8000 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -24,13 +26,14 @@ ENV WEB_HOST=0.0.0.0 \
 
 WORKDIR /app
 COPY requirements.txt .
-# No browser and no virtual screen in the image: the agent drives the Chrome installed on the USER'S computer (NA_BROWSER__REMOTE_URL, DevTools port 9222).
+# No browser and no virtual screen in the image: the agent drives the Chromium installed on the USER'S computer (NA_BROWSER__REMOTE_URL, DevTools port 9222).
 RUN pip install -r requirements.txt
 
 COPY app ./app
 COPY --from=ui /ui/dist ./frontend/dist
 COPY CONTEXT.md ./CONTEXT.md
 # No config files are baked in: the app starts empty; users and settings are created in the web UI (volumes /app/config and /data).
+COPY launcher ./launcher
 COPY scripts/entrypoint.sh /entrypoint.sh
 COPY scripts/run_all.py ./scripts/run_all.py
 

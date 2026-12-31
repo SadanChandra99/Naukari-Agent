@@ -13,7 +13,7 @@ from typing import Any
 
 # dotted path -> (type, choices)
 FIELDS: dict[str, tuple[type, tuple[str, ...] | None]] = {
-    "llm.provider": (str, ("ollama", "groq", "gemini", "openai_compat", "none")),
+    "llm.provider": (str, ("ollama", "groq", "gemini", "openai_compat", "claude_cli", "none")),
     "llm.fallback_chain": (list, None),
     "llm.ollama.base_url": (str, None),
     "llm.ollama.model": (str, None),
@@ -21,10 +21,15 @@ FIELDS: dict[str, tuple[type, tuple[str, ...] | None]] = {
     "llm.gemini.model": (str, None),
     "llm.openai_compat.base_url": (str, None),
     "llm.openai_compat.model": (str, None),
+    "llm.claude_cli.command": (str, None),
+    "llm.claude_cli.model": (str, None),
+    "llm.claude_cli.bridge_url": (str, None),
+    "llm.claude_cli.daily_limit": (int, None),
+    "llm.claude_cli.max_parallel": (int, None),
     "browser.headless": (bool, None),
     "schedule.timezone": (str, None),
 }
-SECRET_NAMES = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_COMPAT_API_KEY")
+SECRET_NAMES = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_COMPAT_API_KEY", "CLAUDE_BRIDGE_TOKEN")
 
 
 def _paths(data_dir: str | os.PathLike[str]) -> tuple[Path, Path]:
@@ -74,6 +79,9 @@ def validate(patch: dict[str, Any]) -> dict[str, Any]:
         typ, choices = FIELDS[k]
         if typ is bool and not isinstance(v, bool):
             raise ValueError(f"{k} must be true or false")
+        if typ is int:
+            if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100_000:
+                raise ValueError(f"{k} must be a whole number from 0 to 100000")
         if typ is list and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
             raise ValueError(f"{k} must be a list of names")
         if typ is str:

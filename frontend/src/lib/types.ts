@@ -28,8 +28,9 @@ export interface Stats {
   skip_reasons: { reason: string; c: number }[]
   last_run: { kind: string; status: string; detail: string; created_at: string } | null
 }
+export interface Why { level: 'ok' | 'info' | 'warn' | 'error'; text: string; next_run_at: number | null }
 export interface ProfileCard {
-  name: string; display_name: string; status: Status; status_naukri: Status; status_linkedin: Status; by_platform: Record<Platform, PlatformStats>; paused: boolean; gmail_connected?: boolean; values: Values; defaulted: string[]
+  name: string; display_name: string; status: Status; status_naukri: Status; status_linkedin: Status; by_platform: Record<Platform, PlatformStats>; why?: Record<Platform, Why>; paused: boolean; gmail_connected?: boolean; values: Values; defaulted: string[]
   credentials: { email_set: boolean; password_set: boolean; linkedin_email_set: boolean; linkedin_password_set: boolean }; stats: Stats
 }
 export interface Run { id: string; profile: string; platform: Platform; kind: RunKind; status: RunStatus; detail: string }
@@ -60,8 +61,9 @@ export interface PendingQuestion {
 export interface QuestionsResponse { open: number; questions: PendingQuestion[] }
 
 export interface MachineSettings {
-  values: Record<string, string | boolean | string[]>
+  values: Record<string, string | boolean | number | string[]>
   saved: string[]
+  claude_cli?: { mode: 'local' | 'bridge' | 'missing'; path: string; used_today: number; daily_limit: number; bridge_token_set: boolean }
   secrets: Record<string, boolean>
   detected_timezone: string
   headless_locked: boolean

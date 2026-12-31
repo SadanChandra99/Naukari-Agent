@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import logging
@@ -14,6 +15,7 @@ from playwright.async_api import Locator, Page, async_playwright
 
 from app.config import BrowserCfg, ProfileCfg, Settings
 from app.errors import BlockedError, BrowserUnavailable, PageLoadError
+from app.naukri.cdp_wake import reset_contexts, wake_chrome
 from app.naukri.selectors import sel
 from app.util import human_sleep
 
@@ -47,15 +49,15 @@ async def _launch_browser(pw, *, headless: bool, args: list[str], slow_mo: int =
     url = os.environ.get("NA_BROWSER__REMOTE_URL", "") if remote_url is None else remote_url
     if not url:
         return await pw.chromium.launch(headless=headless, slow_mo=slow_mo, args=args)
-    if url.startswith(("http://", "https://")):  # the user's own Chrome started with --remote-debugging-port (Docker Hub image flow)
+    if url.startswith(("http://", "https://")):  # the user's own Chromium started with --remote-debugging-port (Docker Hub image flow)
         return await _connect_cdp(pw, url)
     opts = {"headless": headless, "slowMo": slow_mo, "args": [a for a in args if a != "--no-sandbox"]}  # a sandbox flag is only for containers
     return await pw.chromium.connect(url, headers={"x-playwright-launch-options": json.dumps(opts)}, timeout=30000)
 
 
-async def _connect_cdp(pw, url: str):  # noqa: ANN001, ANN201
-    """Attach to Chrome/Chromium running on the user's computer. Chrome refuses DevTools requests whose Host header is a name other than
-    localhost, so a name like host.docker.internal is resolved to its IP first."""
+def cdp_target(url: str) -> str:
+    """Chromium refuses DevTools requests whose Host header is a name other than localhost, so a name like host.docker.internal is
+    resolved to its IP first."""
     import socket
     from urllib.parse import urlsplit
 
@@ -65,16 +67,76 @@ async def _connect_cdp(pw, url: str):  # noqa: ANN001, ANN201
         ip = socket.gethostbyname(host)
     except OSError:
         ip = host
-    target = f"{u.scheme}://{ip}:{u.port or 9222}"
+    return f"{u.scheme}://{ip}:{u.port or 9222}"
+
+
+BROWSER_FAULT_MARKERS = ("target page, context or browser has been closed", "target closed", "browser has been closed", "browser closed",
+                         "connection closed", "has disconnected", "browser has disconnected", "context management is not supported",
+                         "websocket error", "econnrefused", "econnreset", "page crashed", "browser crashed")
+
+
+def is_browser_fault(e: BaseException) -> bool:
+    """A browser that died, was closed under us, lost its connection or is in a broken state: the browser's fault, never the site's."""
+    msg = str(e).lower()
+    return isinstance(e, (BrowserUnavailable, ConnectionError)) or (type(e).__module__.startswith("playwright") and any(m in msg for m in BROWSER_FAULT_MARKERS))
+
+
+async def probe_browser(pw, target: str) -> tuple[bool, str]:  # noqa: ANN001
+    """A real attach + a throw-away context, exactly what a run does first. (True, "") when the browser is healthy."""
+    try:
+        b = await pw.chromium.connect_over_cdp(target, timeout=15000)
+    except Exception as e:  # noqa: BLE001
+        return False, str(e).split("Call log")[0].strip()[:200]
+    try:
+        ctx = await b.new_context()
+        await ctx.close()
+        return True, ""
+    except Exception as e:  # noqa: BLE001
+        return False, str(e).split("Call log")[0].strip()[:200]
+    finally:
+        with contextlib.suppress(Exception):
+            await b.close()
+
+
+async def heal_browser(remote_url: str, wait_seconds: float = 90.0, interval: float = 5.0) -> tuple[bool, str]:
+    """Clean and revive the browser the agent drives: remove contexts left behind by earlier runs, wake it up if it answers with an error,
+    then wait (up to `wait_seconds`) until a real attach works. A browser the agent starts itself per run needs no healing."""
+    if not remote_url.startswith(("http://", "https://")):
+        return True, ""
+    target = cdp_target(remote_url)
+    deadline = time.monotonic() + wait_seconds
+    err = "no answer"
+    async with async_playwright() as pw:
+        while True:
+            removed = await reset_contexts(target)
+            if removed > 0:
+                log.warning("browser cleanup: removed %d leftover browser context(s)", removed)
+            ok, err = await probe_browser(pw, target)
+            if not ok and "context management is not supported" in err:
+                await wake_chrome(target)
+                ok, err = await probe_browser(pw, target)
+            if ok:
+                return True, ""
+            if time.monotonic() + interval > deadline:
+                return False, err
+            await asyncio.sleep(interval)
+
+
+async def _connect_cdp(pw, url: str):  # noqa: ANN001, ANN201
+    """Attach to Chromium running on the user's computer."""
+    target = cdp_target(url)
     last: Exception | None = None
     for attempt in range(3):  # Chrome occasionally rejects the first attach right after it starts or after another client disconnected
         try:
             return await pw.chromium.connect_over_cdp(target, timeout=30000)
         except Exception as e:  # noqa: BLE001
             last = e
+            if "context management is not supported" in str(e):  # Chrome woke up half-way: one throw-away context brings it back
+                healed = await wake_chrome(target)
+                log.warning("the browser refused the attach (%s); wake-up %s", str(e).splitlines()[0][:80], "sent" if healed else "failed")
             await asyncio.sleep(2 * (attempt + 1))
-    raise BrowserUnavailable(f"cannot reach Chrome on your computer at {url} ({last}). Start Chrome with --remote-debugging-port=9222 --enable-automation "
-                       "and --user-data-dir=<a folder> first (see the start instructions). If it is already running, quit it completely and start it again.") from last
+    raise BrowserUnavailable(f"cannot reach the browser on your computer at {url} ({last}). Start Chromium with --remote-debugging-port=9222 --enable-automation "
+                       "and --user-data-dir=<a folder> first (start-chromium.command / start-chromium.bat). If it is already running, quit it completely and start it again.") from last
 
 
 class NaukriSession:

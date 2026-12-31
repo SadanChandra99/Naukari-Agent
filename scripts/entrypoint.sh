@@ -7,6 +7,14 @@
 # Generate:  base64 -w0 config/config.yaml   (macOS: base64 -i config/config.yaml)
 set -e
 
+# The image carries the small program that end users run on THEIR computer (it starts Chromium + this container). It prints itself:
+#   docker run --rm <image> host-launcher | sh              (macOS / Linux)
+#   docker run --rm <image> host-launcher-ps1 | Out-String | iex         (Windows PowerShell)
+case "${1:-}" in
+  host-launcher)     exec sed "s|__DEFAULT_IMAGE__|${NAUKRI_IMAGE_NAME:-naukri-agent:latest}|" /app/launcher/naukri-agent.sh ;;
+  host-launcher-ps1) exec sed "s|__DEFAULT_IMAGE__|${NAUKRI_IMAGE_NAME:-naukri-agent:latest}|" /app/launcher/naukri-agent.ps1 ;;
+esac
+
 decode() { printf '%s' "$1" | base64 -d; }
 
 # ---- first start: everything the app needs is created here, so `docker run` / `docker compose up` works with ZERO setup -------------------

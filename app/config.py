@@ -202,9 +202,20 @@ def _compat() -> ProviderCfg:
                        api_key_env="OPENAI_COMPAT_API_KEY")
 
 
+class ClaudeCliCfg(_Base):
+    """The user's own Claude CLI (no API key). bridge_url is for an agent inside a container: scripts/claude_bridge.py on the host."""
+    command: str = "claude"  # a name on PATH or a full path
+    model: str = ""  # empty = the CLI's own default
+    max_parallel: int = Field(2, ge=1, le=8)  # simultaneous `claude` processes
+    daily_limit: int = Field(200, ge=0)  # Claude calls per day; 0 = unlimited
+    call_timeout_seconds: float = Field(120, ge=30)
+    bridge_url: str = ""  # e.g. http://host.docker.internal:9324
+    api_key_env: str = "CLAUDE_BRIDGE_TOKEN"  # the bridge's secret
+
+
 class LLMCfg(_Base):
-    provider: Literal["ollama", "groq", "gemini", "openai_compat", "none"] = "ollama"
-    fallback_chain: list[Literal["ollama", "groq", "gemini", "openai_compat"]] = []
+    provider: Literal["ollama", "groq", "gemini", "openai_compat", "claude_cli", "none"] = "ollama"
+    fallback_chain: list[Literal["ollama", "groq", "gemini", "openai_compat", "claude_cli"]] = []
     timeout_seconds: float = 60
     retries: int = 2
     temperature: float = 0.1
@@ -212,6 +223,7 @@ class LLMCfg(_Base):
     groq: ProviderCfg = Field(default_factory=_groq)
     gemini: ProviderCfg = Field(default_factory=_gemini)
     openai_compat: ProviderCfg = Field(default_factory=_compat)
+    claude_cli: ClaudeCliCfg = Field(default_factory=ClaudeCliCfg)
 
 
 class QACfg(_Base):

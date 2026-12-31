@@ -19,12 +19,15 @@ from app.agent import Kind
 from app.config import Settings, load_settings
 from app.db.repository import Repository
 from app.errors import ConfigError
+from app.naukri.browser import heal_browser
 from app.runtime.events import CURRENT_PLATFORM, CURRENT_PROFILE, EventBus
 from app.scheduler import AgentScheduler
 
 log = logging.getLogger("app.runtime")
 ACTIVE = ("queued", "running", "needs_human")
 AUTO_MIN_MINUTES, AUTO_MAX_MINUTES = 5, 24 * 60  # >= 5 min keeps us from hammering Naukri
+RECOVER_MAX, RECOVER_WINDOW_SECONDS = 3, 30 * 60  # at most 3 automatic browser restarts per 30 minutes, so a broken setup can not loop forever
+RECOVER_WAIT_SECONDS = 90.0  # how long to wait for the browser to answer again before giving up until the next round
 
 
 class RunRejected(Exception):
@@ -68,6 +71,9 @@ class RunManager:
         self.runs: dict[str, Run] = {}
         self.auto: dict[str, Any] | None = None  # repeat-schedule state (None = off)
         self._auto_task: asyncio.Task | None = None
+        self._recover_task: asyncio.Task | None = None
+        self._recoveries: list[float] = []  # when the automatic browser restarts happened
+        self._browser_failed: dict[tuple[str, str], float] = {}  # (profile, kind) -> when its run died because of the browser
         bus.hooks.append(self._on_event)
 
     def _on_event(self, ev: dict[str, Any]) -> None:
@@ -167,8 +173,11 @@ class RunManager:
             self._set(run, "running")
             out = await self.scheduler.run_now(run.kind, run.profile)  # waits for the browser semaphore
             self._set(run, "done" if out.ok else "failed", out.detail, finished=True)
+            if not out.ok and out.detail.startswith("browser:"):
+                self._browser_failed[(run.profile, run.kind)] = time.time()
+                self._start_recovery()
         except asyncio.CancelledError:
-            self._set(run, "stopped", "stopped by user", finished=True)
+            self._set(run, "stopped", "stopped: restarting after a browser problem" if self.recovering else "stopped by user", finished=True)
             raise
         except Exception as e:  # noqa: BLE001 - isolation: never propagate into other runs
             log.exception("run crashed")
@@ -202,7 +211,68 @@ class RunManager:
         await asyncio.gather(*(self.stop(r.id) for r in runs))
         return True
 
+    # ---- the browser broke: stop everything, clean it, start again ----------------------------------- #
+    @property
+    def recovering(self) -> bool:
+        return self._recover_task is not None and not self._recover_task.done()
+
+    def _start_recovery(self) -> None:
+        if not self.recovering:  # one recovery at a time; every run that fails meanwhile is picked up by it
+            self._recover_task = asyncio.create_task(self._recover_browser(), name="browser-recovery")
+
+    async def _recover_browser(self) -> None:
+        """A run died because of the browser (closed, crashed, refused us, left in a broken state). Stop ALL runs (they share that browser and
+        would fail the same way), close their windows, clean the browser, wait until it answers, then start the interrupted runs again."""
+        now = time.time()
+        self._recoveries = [t for t in self._recoveries if now - t < RECOVER_WINDOW_SECONDS]
+        if len(self._recoveries) >= RECOVER_MAX:
+            self.bus.publish("system", "browser", f"The browser failed again after {RECOVER_MAX} automatic restarts in 30 minutes: not restarting it again "
+                             "for now. Check that Chromium is running (start-chromium.command / .bat), then click Start.", level="ERROR")
+            self._browser_failed.clear()
+            return
+        self._recoveries.append(now)
+        victims = {(r.profile, r.kind) for r in self.runs.values() if r.status in ACTIVE}
+        victims |= {k for k, t in self._browser_failed.items() if now - t < 180}
+        self._browser_failed.clear()
+        self.bus.publish("system", "browser", "Browser problem: stopping all runs, closing their windows and cleaning the browser, then starting again",
+                         level="WARNING")
+        await asyncio.gather(*(self.stop(r.id) for r in self.active_runs_all()), return_exceptions=True)
+        ok, why = await heal_browser(self.s.browser.remote_url, wait_seconds=RECOVER_WAIT_SECONDS)
+        if not ok:
+            self.bus.publish("system", "browser", f"The browser is still not answering ({why}). Start Chromium (start-chromium.command / .bat) and keep it open; "
+                             "the agent tries again at the next scheduled round, or click Start.", level="ERROR")
+            return
+        started = 0
+        for profile, kind in sorted(victims):
+            try:
+                self.start([profile], kind)  # type: ignore[arg-type]
+                started += 1
+            except RunRejected as e:  # already running again (a scheduled round got there first), paused, deleted...
+                self.bus.publish(profile, "browser", f"not restarted: {e}", level="WARNING")
+        self.bus.publish("system", "browser", f"The browser is healthy again: restarted {started} run(s)")
+
+    def active_runs_all(self) -> list[Run]:
+        return [r for r in self.runs.values() if r.status in ACTIVE]
+
+    async def quiesce(self) -> dict[str, int]:
+        """Stop everything this app is doing, but stay alive: the repeat schedule (kept on disk, so the next start resumes it) and every run
+        (each closes its own browser windows). `naukri-agent stop` calls this BEFORE it closes the browser and the container."""
+        was_auto = bool(self.auto)
+        if self._auto_task and not self._auto_task.done():
+            self._auto_task.cancel()
+            await asyncio.gather(self._auto_task, return_exceptions=True)
+        self._auto_task, self.auto = None, None
+        if self._recover_task and not self._recover_task.done():
+            self._recover_task.cancel()
+            await asyncio.gather(self._recover_task, return_exceptions=True)
+        runs = self.active_runs_all()
+        await asyncio.gather(*(self.stop(r.id) for r in runs), return_exceptions=True)
+        return {"stopped_runs": len(runs), "schedule_was_on": int(was_auto)}
+
     async def shutdown(self) -> None:
+        if self._recover_task and not self._recover_task.done():
+            self._recover_task.cancel()
+            await asyncio.gather(self._recover_task, return_exceptions=True)
         if self._auto_task and not self._auto_task.done():  # keep the saved schedule so a restart resumes it
             self._auto_task.cancel()
             await asyncio.gather(self._auto_task, return_exceptions=True)

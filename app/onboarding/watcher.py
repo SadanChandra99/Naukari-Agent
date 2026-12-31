@@ -251,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
             if s.llm.provider == "ollama" or "ollama" in s.llm.fallback_chain:
                 from app.ai.ollama_manager import ensure_ollama
                 await asyncio.to_thread(ensure_ollama, s.llm.ollama.base_url, s.llm.ollama.model)
-            llm = build_provider(s.llm)
+            llm = build_provider(s.llm, data_dir=s.storage.data_dir, tz=s.schedule.timezone)
         ob = Onboarder(s, llm, Notifier(s.notify), naukri=not a.no_naukri)
         try:
             if a.once:
