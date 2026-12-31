@@ -128,7 +128,9 @@ class Agent:
             if kind in ("all", "cycle", "both"):
                 cycles = self.s.effective_search(profile).max_cycles_per_run
                 for n in range(1, cycles + 1):  # keep going while each cycle still applies to something
+                    profile, data, _ = self.s.live(profile, data)  # titles / locations / limits saved in the UI apply from THIS cycle on
                     parts.append(f"[cycle {n}] " + await self._search(session, profile, data))
+                    profile, data, _ = self.s.live(profile, data)
                     parts.append(await self._apply(session, profile, data))
                     if self._applied_var.get() == 0:
                         break

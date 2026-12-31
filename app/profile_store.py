@@ -63,7 +63,8 @@ class ProfileParams(BaseModel):
     experience_max: float | None = F(40, "Max experience (years)", "What to apply for", "search", ge=0, le=40)
     salary_min_lpa: float | None = F(None, "Minimum salary (LPA)", "What to apply for", "search", "Skip jobs that state a lower salary.", ge=0, le=500)
     min_match_score: int | None = F(70, "Minimum match score (0-100)", "What to apply for", "search", "Higher = fewer, better-matching jobs.", ge=0, le=100)
-    company_whitelist: list[str] | None = F([], "Preferred companies (scored higher)", "What to apply for", "search", "Optional. Jobs at these companies get a score bonus.", max_length=100)
+    company_whitelist: list[str] | None = F([], "Companies to apply to", "What to apply for", "search", "Jobs at these companies get a score bonus. Turn on the switch below to apply ONLY to them.", max_length=100)
+    whitelist_only: bool | None = F(False, "Apply ONLY to the companies above", "What to apply for", "search", "Off = they are just preferred. On = every other company is skipped (needs at least one company in the list).")
     notes: str | None = F("", "Anything else the agent should know", "What to apply for", "profile", "Free text, e.g. 'remote only', 'no night shifts', 'startups preferred'. Used to judge job fit; never used to invent facts about you.", max_length=600)
     exclude_keywords: list[str] | None = F([], "Words to avoid in titles", "What to apply for", "search", max_length=30)
     company_blacklist: list[str] | None = F([], "Never apply to these companies", "What to apply for", "search", max_length=100)
@@ -229,7 +230,7 @@ class ProfileStore:
             "enabled": bool(ov.get("enabled", True)),
         }
         for k in ("keywords", "locations", "experience_min", "experience_max", "salary_min_lpa", "min_match_score", "exclude_keywords",
-                  "company_blacklist", "company_whitelist", "li_enabled", "li_keywords", "li_locations", "li_work_modes",
+                  "company_blacklist", "company_whitelist", "whitelist_only", "li_enabled", "li_keywords", "li_locations", "li_work_modes",
                   "li_experience_levels", "li_easy_apply", "li_external_apply", "li_create_accounts", "li_skip_sites", "li_titles_per_run", "li_max_applications_per_day", "li_max_applications_per_run",
                   "apply_on_company_site", "external_create_accounts", "max_applications_per_day", "max_applications_per_run"):
             values[k] = search.get(k, getattr(base, k, None))

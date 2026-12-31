@@ -72,6 +72,7 @@ def test_a_run_refreshes_the_profile_before_it_searches_or_applies(repo, monkeyp
     monkeypatch.setattr(a, "_apply", apply)
     monkeypatch.setattr(a, "_applied_var", type("V", (), {"get": staticmethod(lambda: 0)})())
     monkeypatch.setattr(type(s), "load_profile_data", lambda self, p: object())
+    monkeypatch.setattr(type(s), "live", lambda self, p, d=None: (p, d, None))  # re-reading preferences is covered in test_live_preferences
     prof = type("P", (), {"name": "jane", "profile_update": {}, "search": {}})()
     monkeypatch.setattr(type(s), "effective_update", lambda self, p: type(s.profile_update)(refresh_every_minutes=30))
     monkeypatch.setattr(type(s), "effective_search", lambda self, p: type("C", (), {"max_cycles_per_run": 1})())
