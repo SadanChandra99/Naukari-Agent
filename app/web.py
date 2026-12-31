@@ -101,7 +101,7 @@ def build_app():
         settings.llm, settings.browser = fresh.llm, fresh.browser
         settings.schedule.timezone = fresh.schedule.timezone
         old = agent.llm
-        agent.llm = await asyncio.to_thread(make_llm, settings)
+        agent.set_llm(await asyncio.to_thread(make_llm, settings))
         if old is not None:
             with contextlib.suppress(Exception):
                 await old.aclose()

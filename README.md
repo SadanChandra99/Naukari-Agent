@@ -18,6 +18,8 @@ and **answers screening/chatbot questions** with a free (offline or free-tier) L
 
 ## Run it from the start (any machine)
 
+**Owner's guide, step by step: run natively, run in a Podman/Docker container, redeploy after a change, build and publish a new image, and share it with others: [docs/RUN_AND_SHARE.md](docs/RUN_AND_SHARE.md).**
+
 **New here? Read [GETTING_STARTED.md](GETTING_STARTED.md): a short step-by-step for Windows and macOS.**
 
 ### 1. Get the latest code
@@ -62,6 +64,7 @@ runs (`--backend URL`). A specific branch's image: `./start-container.sh --image
 | `start.bat` / `start.sh` / `start.command` | Close it, `git pull`, start it again. It installs new packages and rebuilds the UI by itself when needed. |
 | `start-container.*` | `git pull`, then start it again. It pulls the new image (or builds it if none is published yet). Force a rebuild: `docker compose up -d --build`. |
 | `docker compose up -d` | `git pull && docker compose pull && docker compose up -d` |
+| The published image (the launcher, or the double-click files in `share/`) | `naukri-agent update`. It pulls the newest image from Docker Hub, keeps all data and starts again. A normal double-click start does **not** fetch a newer image, and nobody is notified automatically: after you publish, tell people to run it. The full journey (change, push, merge, build, Docker Hub, tell, update) is in [docs/RUN_AND_SHARE.md](docs/RUN_AND_SHARE.md), section 7. |
 Your users, logins and data are kept (`config/profiles/`, `data/`, or the Docker volumes). Start fresh: close the app and delete `.venv` and `.runtime`.
 
 ### Stopping
