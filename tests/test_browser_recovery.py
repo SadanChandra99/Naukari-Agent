@@ -152,7 +152,6 @@ def test_reset_contexts_removes_only_leftover_contexts() -> None:
     import base64
     import hashlib
     import json
-    import struct
 
     from app.naukri.cdp_wake import reset_contexts
 
