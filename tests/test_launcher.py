@@ -323,3 +323,13 @@ def test_the_windows_double_click_files_call_the_shipped_script_and_keep_the_win
     for raw in (start, stop):
         assert b"\r\n" in raw and b"-ExecutionPolicy Bypass" in raw and b"Naukri-Agent.ps1" in raw and b"pause" in raw
     assert b" stop" in stop and b" stop" not in start
+
+
+def test_the_windows_launcher_never_calls_the_engine_directly() -> None:
+    """Windows PowerShell 5.1 + $ErrorActionPreference='Stop' turns ANY stderr line from docker/podman into a terminating error, so a
+    harmless 'WARNING: No blkio throttle...' aborted the launcher. Every engine call must go through Native, which relaxes that."""
+    import re
+
+    text = (SCRIPT.parent / "naukri-agent.ps1").read_text()
+    assert "function Native" in text
+    assert not re.findall(r"&\s+(\$script:Engine|\$e\s|podman|docker)", text), "call the engine through Native, never with a bare &"
