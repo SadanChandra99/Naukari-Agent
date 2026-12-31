@@ -66,6 +66,11 @@ class Agent:
             self._breakers[profile] = CircuitBreaker(self.repo, self.s.safety, scope=profile)
         return self._breakers[profile]
 
+    def set_llm(self, llm: LLMProvider) -> None:
+        """Swap the AI everywhere it is used. Matching, screening answers, the company-site agent and the mailbox reader all read
+        `matcher.llm` / `qa.llm`, so replacing only `self.llm` would leave them calling the old (closed) provider."""
+        self.llm = self.matcher.llm = self.qa.llm = llm
+
     def _new_applier(self) -> JobApplier:
         """JobApplier keeps per-apply state (resume path, person name), so every run gets its own instance."""
         return JobApplier(self.s.browser, self.s.qa, self.qa, self.notifier, self.s.browser.headless)

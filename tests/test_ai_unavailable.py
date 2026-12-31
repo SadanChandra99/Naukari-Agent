@@ -91,3 +91,19 @@ def test_the_message_is_repeated_only_when_the_reason_changes(data, repo, tmp_pa
         e.ext.qa.llm = NullProvider()
         assert e.ext._agent_ready() is False
     assert len(lines(caplog)) == 2
+
+
+def test_saving_the_ai_settings_switches_every_user_of_the_ai_not_just_the_agent() -> None:
+    """Regression: Settings -> Save rebuilt `agent.llm` but matching, screening answers and the company-site agent kept the old
+    (already closed) provider, so a newly chosen Claude was never called until the container restarted."""
+    from app.agent import Agent
+    from app.ai.matcher import Matcher
+    from app.ai.provider import NullProvider
+    from app.ai.qa_agent import QAAgent
+
+    old, new = NullProvider(), NullProvider()
+    agent = Agent.__new__(Agent)
+    agent.llm, agent.matcher, agent.qa = old, Matcher(old, ""), QAAgent.__new__(QAAgent)
+    agent.qa.llm = old
+    agent.set_llm(new)
+    assert agent.llm is new and agent.matcher.llm is new and agent.qa.llm is new
