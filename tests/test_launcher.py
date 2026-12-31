@@ -72,11 +72,17 @@ def sysbin(tmp_path_factory):
     """The system tools (sh, sed, uname...) WITHOUT a real docker or podman: CI machines have both installed, and a test about
     'no engine' or 'engine not running' must never fall through to them."""
     d = tmp_path_factory.mktemp("sysbin")
+    seen: set[Path] = set()
     for src in ("/usr/bin", "/bin"):
-        for f in Path(src).iterdir():
-            if f.name in ("docker", "podman", "docker-compose", "podman-compose") or (d / f.name).exists():
+        real = Path(src).resolve()  # on Ubuntu /bin is a symlink to /usr/bin: list it once
+        if real in seen:
+            continue
+        seen.add(real)
+        for f in real.iterdir():
+            link = d / f.name
+            if f.name in ("docker", "podman", "docker-compose", "podman-compose") or link.is_symlink():  # is_symlink: broken links count too
                 continue
-            (d / f.name).symlink_to(f)
+            link.symlink_to(f)
     return d
 
 
