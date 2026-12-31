@@ -2,7 +2,7 @@
   NAUKRI AGENT  -  step-by-step guide for first-time users
 =====================================================================
 It applies to jobs on Naukri and LinkedIn for you, using your CV and your preferences.
-You will copy and paste ONE command. Everything else is automatic.
+You double-click ONE file (or paste ONE command). Everything else is automatic.
 
 The command below pulls the app from Docker Hub (docker.io/sadanchandra99/naukri-agent).
 
@@ -73,8 +73,24 @@ Find your situation below, do only that part, then go to Part 2.
 
 
 ---------------------------------------------------------------------
-PART 2  -  START THE AGENT (the same command every time)
+PART 2  -  START THE AGENT
 ---------------------------------------------------------------------
+OPTION A - DOUBLE-CLICK (easiest, no typing). You need the files that came with this guide, kept together in one folder:
+    Naukri-Agent.command   Stop-Naukri-Agent.command        (Mac and Linux)
+    Naukri-Agent.bat       Stop-Naukri-Agent.bat   Naukri-Agent.ps1        (Windows - keep all three together)
+
+  WINDOWS:  double-click  Naukri-Agent.bat .  If it says "Windows protected your PC", click "More info" then "Run anyway".
+            If you got the files in a .zip, right-click the zip > Extract All first, then open the extracted folder.
+  MAC:      the first time, RIGHT-CLICK  Naukri-Agent.command  > Open > Open (a normal double-click is blocked for downloaded files).
+            After that a normal double-click works. If it says "permission denied", open Terminal and type:
+              chmod +x   (then a space, drag the file into the Terminal window, press Enter) and try again.
+  LINUX:    right-click  Naukri-Agent.command  > Run, or in a terminal:   sh Naukri-Agent.command
+
+  A black window opens and does everything below by itself (installs what is missing, starts the agent, opens the page).
+  To switch everything off later, double-click  Stop-Naukri-Agent.bat  (Windows)  or  Stop-Naukri-Agent.command  (Mac/Linux).
+  You still need Docker or Podman installed once (Part 1). If you have none, the window tells you what to install.
+
+OPTION B - PASTE ONE COMMAND (works the same; use it if double-click is blocked on your computer).
 Use the word that matches what you have:  docker  or  podman.   (Write the command exactly, including "docker.io/".)
 
   WINDOWS
@@ -134,8 +150,8 @@ PART 4  -  EVERY DAY AFTER THE FIRST TIME
 ---------------------------------------------------------------------
   The first run installed a "Naukri Agent" icon on your Desktop and a short command. Use either one:
 
-    START:      double-click "Naukri Agent" on the Desktop           (or type:  naukri-agent )
-    STOP:       type  naukri-agent stop
+    START:      double-click "Naukri Agent" on the Desktop           (or Naukri-Agent.bat / .command, or type:  naukri-agent )
+    STOP:       double-click Stop-Naukri-Agent  (or type  naukri-agent stop )
                 (it stops all runs, closes its Chromium, then switches the agent off. Your data is kept.)
     UPDATE:     type  naukri-agent update          (gets the newest version; your data is kept)
     CHECK:      type  naukri-agent status          (what is running, and what to do if something is not)

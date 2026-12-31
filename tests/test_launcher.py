@@ -265,3 +265,40 @@ def test_every_command_in_the_user_guide_uses_the_fully_qualified_image_name() -
         assert engine in text
     for situation in ("NEITHER Docker nor Podman", "DOCKER DESKTOP", "PODMAN", "BOTH Docker and Podman", "not running"):
         assert situation in text
+
+
+SHARE = Path(__file__).resolve().parent.parent / "share"
+
+
+def test_the_double_click_files_in_share_match_the_launchers() -> None:
+    """share/ holds the real launchers with the image name filled in; regenerate them with  python scripts/make_share.py ."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("make_share", SHARE.parent / "scripts" / "make_share.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for name, (content, _) in mod.build().items():
+        assert (SHARE / name).read_bytes().decode() == content, f"share/{name} is out of date: run  python scripts/make_share.py"
+    assert (SHARE / "Naukri-Agent.command").stat().st_mode & stat.S_IXUSR  # a double-click needs the executable bit
+
+
+def test_double_clicking_the_shared_launcher_starts_everything_with_the_published_image(box) -> None:
+    r = box.run(script=SHARE / "Naukri-Agent.command", env_extra={"NAUKRI_IMAGE": ""})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "docker.io/sadanchandra99/naukri-agent:latest" in box.calls()
+    assert (box.fake / "running").exists() and (box.fake / "chromium_up").exists()
+
+
+def test_double_clicking_stop_ends_runs_then_browser_then_container(box) -> None:
+    assert box.run("--no-open", script=SHARE / "Naukri-Agent.command", env_extra={"NAUKRI_IMAGE": ""}).returncode == 0
+    r = box.run(script=SHARE / "Stop-Naukri-Agent.command", env_extra={"NAUKRI_IMAGE": ""})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.order() == ["QUIESCE", "CHROMIUM_STOP", "CONTAINER_STOP"]
+
+
+def test_the_windows_double_click_files_call_the_shipped_script_and_keep_the_window_open() -> None:
+    start, stop = (SHARE / "Naukri-Agent.bat").read_bytes(), (SHARE / "Stop-Naukri-Agent.bat").read_bytes()
+    for raw in (start, stop):
+        assert b"\r\n" in raw and b"-ExecutionPolicy Bypass" in raw and b"Naukri-Agent.ps1" in raw and b"pause" in raw
+    assert b" stop" in stop and b" stop" not in start
