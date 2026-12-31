@@ -67,8 +67,21 @@ echo "$@" > "$FAKE/chromium_args"; touch "$FAKE/chromium_up"; sleep 30
 }
 
 
+@pytest.fixture(scope="session")
+def sysbin(tmp_path_factory):
+    """The system tools (sh, sed, uname...) WITHOUT a real docker or podman: CI machines have both installed, and a test about
+    'no engine' or 'engine not running' must never fall through to them."""
+    d = tmp_path_factory.mktemp("sysbin")
+    for src in ("/usr/bin", "/bin"):
+        for f in Path(src).iterdir():
+            if f.name in ("docker", "podman", "docker-compose", "podman-compose") or (d / f.name).exists():
+                continue
+            (d / f.name).symlink_to(f)
+    return d
+
+
 @pytest.fixture()
-def box(tmp_path):
+def box(tmp_path, sysbin):
     fake = tmp_path / "fake"
     fake.mkdir()
     binp = tmp_path / "bin"
@@ -92,7 +105,7 @@ def box(tmp_path):
     b.fake, b.bin, b.home, b.app, b.zip, b.tmp = fake, binp, home, app, zp, tmp_path
 
     def run(*args, uname="Darwin", arch="arm64", env_extra=None, script=SCRIPT, stdin=None, path_dirs=None, chromium=True, piped=False):
-        env = {"PATH": f"{binp if path_dirs is None else path_dirs}:/usr/bin:/bin", "HOME": str(home), "FAKE": str(fake), "NAUKRI_UNAME": uname,
+        env = {"PATH": f"{binp if path_dirs is None else path_dirs}:{sysbin}", "HOME": str(home), "FAKE": str(fake), "NAUKRI_UNAME": uname,
                "NAUKRI_ARCH": arch, "NAUKRI_IMAGE": "acme/naukri-agent:latest", "NAUKRI_ENGINE_WAIT": "0"}
         if chromium:
             env["NAUKRI_CHROMIUM"] = str(app) if uname == "Darwin" else str(binp / "chromium")
@@ -279,7 +292,9 @@ def test_the_double_click_files_in_share_match_the_launchers() -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     for name, (content, _) in mod.build().items():
-        assert (SHARE / name).read_bytes().decode() == content, f"share/{name} is out of date: run  python scripts/make_share.py"
+        # .gitattributes checks .ps1/.bat out with CRLF and .command with LF, so compare the text, not the line endings
+        on_disk = (SHARE / name).read_bytes().decode().replace("\r\n", "\n")
+        assert on_disk == content.replace("\r\n", "\n"), f"share/{name} is out of date: run  python scripts/make_share.py"
     assert (SHARE / "Naukri-Agent.command").stat().st_mode & stat.S_IXUSR  # a double-click needs the executable bit
 
 
