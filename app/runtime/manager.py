@@ -279,19 +279,6 @@ class RunManager:
             a["next_at"] = time.time() + a["interval_minutes"] * 60
             await asyncio.sleep(a["interval_minutes"] * 60)
 
-    def _with_refresh(self, name: str, kind: str) -> str:
-        """Naukri rounds: when the profile hasn't been refreshed for `refresh_every_minutes`, run 'all' (update the profile FIRST, then search and
-        apply) instead of 'cycle', so recruiters see a freshly updated profile at the time we apply."""
-        if kind != "cycle":
-            return kind
-        every = self.s.effective_update(self.s.get_profile(name)).refresh_every_minutes
-        key = f"profile_refreshed_at:{name}"
-        last = float(self.repo.kv_get(key, "0") or 0)
-        if every == 0 or time.time() - last >= every * 60 - 30:  # 30 s of slack so a 30-min schedule refreshes every round
-            self.repo.kv_set(key, str(time.time()))
-            return "all"
-        return kind
-
     def _auto_round(self, a: dict[str, Any]) -> None:
         """One round: for every selected user, start whatever is idle. Naukri and LinkedIn are judged separately, so a LinkedIn run that is
         still going (or a LinkedIn block) never holds back the user's Naukri run, and vice versa."""
@@ -313,7 +300,6 @@ class RunManager:
                     else:
                         todo.append(k)
                 for k in todo:
-                    k = self._with_refresh(n, k)
                     self.start([n], k)
                     started += 1
             except RunRejected as e:

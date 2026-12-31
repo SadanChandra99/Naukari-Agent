@@ -19,7 +19,7 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.config import ProfileData, SearchCfg
+from app.config import ProfileData, ProfileUpdateCfg, SearchCfg
 from app.errors import ConfigError
 
 NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -83,6 +83,8 @@ class ProfileParams(BaseModel):
     li_titles_per_run: int | None = F(4, "Job titles searched per run", "LinkedIn", "search", "A run searches this many of your titles (every city), then the next run takes the next ones, so every title gets its turn without one run taking an hour.", ge=1, le=15)
     li_max_applications_per_day: int | None = F(15, "LinkedIn applications per day (0 = no limit)", "LinkedIn", "search", "Keep this low: LinkedIn restricts accounts that look automated.", ge=0, le=200)
     li_max_applications_per_run: int | None = F(5, "LinkedIn applications per run (0 = no limit)", "LinkedIn", "search", ge=0, le=100)
+    # --- Naukri profile refresh ---
+    refresh_every_minutes: int | None = F(30, "Refresh my Naukri profile every (minutes)", "Naukri profile refresh", "profile_update", "Before applying, the agent re-saves your headline and summary with a trailing '.' added or removed (same words) so recruiters see a freshly updated profile. 0 = before every run.", ge=0, le=1440)
     # --- control ---
     enabled: bool | None = F(True, "Enabled", "Safety", "overrides")
 
@@ -231,10 +233,13 @@ class ProfileStore:
                   "li_experience_levels", "li_easy_apply", "li_external_apply", "li_create_accounts", "li_skip_sites", "li_titles_per_run", "li_max_applications_per_day", "li_max_applications_per_run",
                   "apply_on_company_site", "external_create_accounts", "max_applications_per_day", "max_applications_per_run"):
             values[k] = search.get(k, getattr(base, k, None))
+        pu = ov.get("profile_update") or {}
+        values["refresh_every_minutes"] = pu.get("refresh_every_minutes", ProfileUpdateCfg().refresh_every_minutes)
         fields = ProfileParams.model_fields
         defaulted = [k for k in values if k != "enabled" and (
             ((fields[k].json_schema_extra or {}).get("target") == "profile" and k not in prof)
-            or ((fields[k].json_schema_extra or {}).get("target") == "search" and k not in search))]
+            or ((fields[k].json_schema_extra or {}).get("target") == "search" and k not in search)
+            or ((fields[k].json_schema_extra or {}).get("target") == "profile_update" and k not in pu))]
         return {"values": values, "defaulted": defaulted, "display_name": pd.name}
 
     def update(self, name: str, params: ProfileParams) -> dict[str, Any]:
@@ -254,6 +259,12 @@ class ProfileStore:
                 else:
                     text = set_field(text, key, val)
                     text = re.sub(rf"^({re.escape(key)}:.*?)\s*#\s*TODO\(user\).*$", r"\1", text, flags=re.M)
+            elif target == "profile_update":
+                u = ov.setdefault("profile_update", {})
+                if val is None:
+                    u.pop(key, None)
+                else:
+                    u[key] = val
             elif target == "search":
                 s = ov.setdefault("search", {})
                 if val is None:
@@ -267,6 +278,8 @@ class ProfileStore:
                     ov[key] = val
         if not (ov.get("search") or {}):
             ov.pop("search", None)
+        if not (ov.get("profile_update") or {}):
+            ov.pop("profile_update", None)
         ProfileData(**{"total_experience_years": 0, **(yaml.safe_load(text) or {})})  # never save an invalid profile
         prof_path.write_text(text, encoding="utf-8")
         ov_path.write_text(yaml.safe_dump(ov, sort_keys=False, allow_unicode=True), encoding="utf-8")

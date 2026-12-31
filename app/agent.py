@@ -37,6 +37,9 @@ log = logging.getLogger(__name__)
 Kind = Literal["update", "search", "apply", "cycle", "all", "visibility", "linkedin", "both"]  # linkedin = LinkedIn search+apply; both = Naukri cycle + LinkedIn  # cycle = search+apply loop, no profile update
 
 
+APPLYING = ("cycle", "both", "apply")  # run kinds that apply to jobs: the profile is refreshed first when due
+
+
 @dataclass
 class RunOutcome:
     ok: bool
@@ -120,7 +123,7 @@ class Agent:
             return await self._linkedin_cycle(profile, data, own_breaker=False)
         async with NaukriSession(self.s, profile) as session:
             await ensure_login(session, self.s, self.notifier)
-            if kind in ("update", "all"):
+            if kind in ("update", "all") or (kind in APPLYING and self.refresh_due(profile)):  # the profile is refreshed BEFORE any applying
                 parts.append(await self._update(session, profile, data))
             if kind in ("all", "cycle", "both"):
                 cycles = self.s.effective_search(profile).max_cycles_per_run
@@ -206,8 +209,17 @@ class Agent:
         return (f"visibility: {stats.jobs_scanned} listings scanned, your skills cover {plan['coverage_pct']}% of what they ask for, "
                 f"{len(plan['gaps'])} in-demand skills are not on your CV")
 
+    def refresh_due(self, profile: ProfileCfg) -> bool:
+        """Is this user's Naukri profile due for its tiny refresh? Every `refresh_every_minutes` (per user; 0 = before every run), measured from the
+        last refresh that actually saved something. Runs that apply to jobs call this first, whoever started them (button, repeat schedule)."""
+        every = self.s.effective_update(profile).refresh_every_minutes
+        last = float(self.repo.kv_get(f"profile_refreshed_at:{profile.name}", "0") or 0)
+        return every == 0 or time.time() - last >= every * 60 - 30  # 30 s of slack so a 30-min schedule refreshes every round
+
     async def _update(self, session: NaukriSession, profile: ProfileCfg, data: ProfileData) -> str:
         res = await self.updater.run(session, profile, data, self.s.effective_update(profile))
+        if any(v == "done" for v in res.values()):
+            self.repo.kv_set(f"profile_refreshed_at:{profile.name}", str(time.time()))  # a failed refresh is retried by the next run
         summary = ", ".join(f"{k}={v}" for k, v in res.items()) or "no actions enabled"
         return f"profile update: {summary}"
 

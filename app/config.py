@@ -97,7 +97,7 @@ class ScheduleCfg(_Base):
 # --------------------------------------------------------------------------- #
 class UpdateActions(_Base):
     edit_headline: bool = True
-    update_summary: bool = False
+    update_summary: bool = True  # same trailing-'.' toggle as the headline, on the profile summary
     add_skills: bool = False
     remove_skills: bool = False
     reupload_resume: bool = False
@@ -113,8 +113,8 @@ class ProfileUpdateCfg(_Base):
     # Only skills that also appear in profile_data.yaml are ever added.
     skills_to_add: list[str] = []
     skills_to_remove: list[str] = []
-    # In a repeat schedule the Naukri profile is refreshed (tiny edit -> "recently updated" for recruiters) BEFORE applying, at most this
-    # often. 30 = at least every 30 min; 0 = before every round. Rounds sooner than this just search and apply.
+    # The Naukri profile is refreshed (tiny edit -> "recently updated" for recruiters) BEFORE any run applies to jobs, at most this often,
+    # per user. 30 = every 30 min; 0 = before every run. Runs sooner than this just search and apply.
     refresh_every_minutes: int = Field(30, ge=0, le=1440)
 
 

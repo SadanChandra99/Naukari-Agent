@@ -578,16 +578,27 @@ def test_closing_the_live_event_stream_while_a_read_is_pending_does_not_crash() 
     asyncio.run(fixed())
 
 
-def test_scheduled_rounds_refresh_the_profile_before_applying_at_most_every_30_minutes(env) -> None:
+def test_every_applying_run_refreshes_the_profile_first_when_due_per_user(env) -> None:
     add_user(env, "fresh")
-    mgr = env.mgr
-    assert mgr._with_refresh("fresh", "cycle") == "all"        # never refreshed -> update first, then search + apply
-    assert mgr._with_refresh("fresh", "cycle") == "cycle"      # a round 10 min later just searches and applies
-    mgr.repo.kv_set("profile_refreshed_at:fresh", str(time.time() - 31 * 60))
-    assert mgr._with_refresh("fresh", "cycle") == "all"        # 31 min later: refresh again, before applying
-    mgr.repo.kv_set("profile_refreshed_at:fresh", str(time.time() - 29.9 * 60))
-    assert mgr._with_refresh("fresh", "cycle") == "all"        # a 30-min schedule never slips to 60 (timing slack)
-    assert mgr._with_refresh("fresh", "linkedin") == "linkedin"  # LinkedIn is never edited
+    from app.agent import Agent
+    s = env.mgr.s
+    agent = Agent(s, repo=env.mgr.repo, notifier=None, llm=None)  # the real decision logic (the harness's agent is a fake)
+    prof = s.get_profile("fresh")
+    assert agent.refresh_due(prof)                                   # never refreshed -> update first, then search + apply
+    env.mgr.repo.kv_set("profile_refreshed_at:fresh", str(time.time() - 10 * 60))
+    assert not agent.refresh_due(prof)                               # 10 min later: just search and apply
+    env.mgr.repo.kv_set("profile_refreshed_at:fresh", str(time.time() - 31 * 60))
+    assert agent.refresh_due(prof)                                   # 31 min later: refresh again, before applying
+    env.mgr.repo.kv_set("profile_refreshed_at:fresh", str(time.time() - 29.9 * 60))
+    assert agent.refresh_due(prof)                                   # a 30-min schedule never slips to 60 (timing slack)
+    # the interval is the USER's own setting (saved from the form), 0 = before every run
+    r = env.c.put("/api/v1/profiles/fresh", json={"refresh_every_minutes": 0}, headers=H)
+    assert r.status_code == 200, r.text
+    env.mgr.repo.kv_set("profile_refreshed_at:fresh", str(time.time()))
+    assert agent.refresh_due(s.get_profile("fresh"))
+    r = env.c.put("/api/v1/profiles/fresh", json={"refresh_every_minutes": 120}, headers=H)
+    env.mgr.repo.kv_set("profile_refreshed_at:fresh", str(time.time() - 60 * 60))
+    assert not agent.refresh_due(s.get_profile("fresh"))             # 60 min < 120
 
 
 def test_teach_accepts_a_json_body_and_validates_it(env) -> None:
