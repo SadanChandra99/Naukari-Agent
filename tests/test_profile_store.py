@@ -109,3 +109,17 @@ def test_company_site_fields_roundtrip_and_validate(store: ProfileStore) -> None
     for bad in ({"pincode": "12"}, {"date_of_birth": "04/05/1996"}, {"date_of_birth": "2999-01-01"}):
         with pytest.raises(ValidationError):
             ProfileParams(**bad)
+
+
+def test_company_site_mode_is_a_per_user_setting_that_defaults_to_hybrid(store: ProfileStore) -> None:
+    from app.config import SearchCfg
+    d = store.create("u")
+    assert store.read("u")["values"]["external_mode"] == SearchCfg().external_mode == "hybrid"
+    store.update("u", ProfileParams(external_mode="agent"))
+    assert yaml.safe_load((d / "overrides.yaml").read_text())["search"]["external_mode"] == "agent"
+    assert SearchCfg(**{"external_mode": store.read("u")["values"]["external_mode"]}).external_mode == "agent"
+    for bad in ("Agent!", "ai", "yes"):
+        with pytest.raises(ValidationError):
+            ProfileParams(external_mode=bad)
+    field = next(f for f in params_schema() if f["key"] == "external_mode")  # the form shows it, in the company-site group
+    assert field["group"] == "Company-site applications" and field["target"] == "search"

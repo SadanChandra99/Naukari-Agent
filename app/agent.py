@@ -25,6 +25,7 @@ from app.linkedin.runner import LinkedInRunner
 from app.linkedin.session import LinkedInSession
 from app.linkedin.session import ensure_login as li_login
 from app.naukri.browser import NaukriSession, is_browser_fault, set_stage
+from app.runtime.activity import TRACKER
 from app.naukri.job_apply import JobApplier
 from app.naukri.job_search import JobSearcher
 from app.naukri.login import ensure_login
@@ -223,6 +224,7 @@ class Agent:
         return every == 0 or time.time() - last >= every * 60 - 30  # 30 s of slack so a 30-min schedule refreshes every round
 
     async def _update(self, session: NaukriSession, profile: ProfileCfg, data: ProfileData) -> str:
+        TRACKER.set("profile_refresh", "Updating headline and summary")
         res = await self.updater.run(session, profile, data, self.s.effective_update(profile))
         if any(v == "done" for v in res.values()):
             self.repo.kv_set(f"profile_refreshed_at:{profile.name}", str(time.time()))  # a failed refresh is retried by the next run
@@ -234,6 +236,7 @@ class Agent:
         relevant job is left waiting (queued backlog empty and nothing new queued at this level)."""
         base = self.s.effective_search(profile)
         page = session.page
+        TRACKER.set("searching", "Looking for new jobs")
         totals = dict(found=0, new=0, queued=0, skipped=0, external=0)
         steps: list[str] = []
         for age in base.freshness_ladder_days or [base.freshness_days or 3]:
@@ -252,6 +255,7 @@ class Agent:
                 break  # relevant jobs are waiting at this freshness level; apply them before going older
         if base.use_nvites:
             try:
+                TRACKER.set("nvites", "Checking recruiter invitations")
                 nv = [j for j in await self.searcher.fetch_nvites(page) if not self.repo.job_exists(profile.name, j.job_id)]
                 nq = 0
                 for job in nv:
@@ -267,6 +271,7 @@ class Agent:
                 log.warning("NVites scan failed: %s", e)
         if base.use_early_access and not base.early_access_share_all:  # share_all handles early access during the apply stage
             try:
+                TRACKER.set("early_access_interest", "Looking at early-access jobs")
                 ea = [j for j in await self.searcher.fetch_early_access(page)
                       if not self.repo.job_exists(profile.name, j.job_id)][:base.max_jobs_evaluated_per_run]
                 eq = 0
@@ -285,7 +290,8 @@ class Agent:
 
     async def _evaluate_new(self, page, profile: ProfileCfg, data: ProfileData, cfg: SearchCfg, new: list[JobPosting]) -> dict[str, int]:
         out = dict(queued=0, skipped=0, external=0)
-        for job in new:
+        for i, job in enumerate(new, 1):
+            TRACKER.set("evaluating", f"{job.title} at {job.company}", job=job, step=f"{i}/{len(new)}")
             profile, data, cfg = self.s.live(profile, data)  # latest saved preferences for every job
             try:
                 await self.searcher.fetch_details(page, job)
@@ -320,7 +326,7 @@ class Agent:
         queue = self.repo.queued_jobs(profile.name, min(budget, unlimited))
         applier = self._applier_var.get() or self.applier
         applier.external.configure(cfg.external_create_accounts, cfg.external_max_attempts, cfg.external_max_steps,
-                                   profile.folder or f"config/profiles/{profile.name}")
+                                   profile.folder or f"config/profiles/{profile.name}", cfg.external_mode, self.s.agent_apply)
 
         applied, lines = 0, []
         if cfg.use_early_access and cfg.early_access_share_all:
@@ -357,6 +363,7 @@ class Agent:
                     cfg.max_applications_per_day and self.repo.count_applied_today(profile.name) >= cfg.max_applications_per_day):
                 lines.append("[stopped] a lower application limit was saved during this run")
                 break
+            TRACKER.set("applying", f"{job.title} at {job.company}", job=job, step=f"{queue.index(row) + 1}/{len(queue)}")
             result = await (self._applier_var.get() or self.applier).apply(session.page, job, data, profile.name, profile.resume_path, cfg.apply_on_company_site,
                                               cfg.external_exclude_companies)
             self.repo.set_job_status(profile.name, job.job_id, result.status, result.reason)
@@ -368,6 +375,7 @@ class Agent:
             if applied >= budget:
                 break
             lo, hi = (cfg.delay_between_applications_seconds + [60, 60])[:2]
+            TRACKER.set("applying", "Pausing briefly before the next job (like a person would)", step=f"{queue.index(row) + 1}/{len(queue)}")
             await asyncio.sleep(random.uniform(lo, max(lo, hi)))
 
         if lines:

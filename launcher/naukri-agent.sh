@@ -232,24 +232,31 @@ container_exists()  { "$ENGINE" inspect "$CONTAINER" >/dev/null 2>&1; }
 dash_up() { curl -fs -m 3 "http://127.0.0.1:$1/api/v1/health" >/dev/null 2>&1; }
 read_token() { "$ENGINE" exec "$CONTAINER" cat /data/api_token 2>/dev/null | tr -d '\r\n' || true; }
 
+sync_user_env() {
+  # A ".env" filled in next to this script (the share folder) is copied to the launcher's own folder, so starting from the Desktop icon uses it too.
+  [ -f "$0" ] || return 0
+  d=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || return 0
+  [ "$d" != "$HOME_DIR" ] && [ -f "$d/.env" ] || return 0
+  mkdir -p "$HOME_DIR" && cp "$d/.env" "$HOME_DIR/.env" && chmod 600 "$HOME_DIR/.env" || true
+}
+
 start_container() {
   DASH_PORT=$(state_get dash_port)
   if container_running && [ -n "$DASH_PORT" ] && dash_up "$DASH_PORT"; then say "The agent is already running."; return 0; fi
   container_exists && "$ENGINE" rm -f "$CONTAINER" >/dev/null 2>&1 || true
   DASH_PORT=$(free_port "${NAUKRI_DASHBOARD_PORT:-${DASH_PORT:-$DEFAULT_DASH_PORT}}"); state_set dash_port "$DASH_PORT"
   "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1 || { say "Downloading the agent (one time)..."; "$ENGINE" pull "$IMAGE" >/dev/null || die "could not download $IMAGE"; }
-  envfile=""; [ -f "$HOME_DIR/.env" ] && envfile="--env-file $HOME_DIR/.env"
+  sync_user_env
+  set --; [ -f "$HOME_DIR/.env" ] && set -- -v "$HOME_DIR/.env":/app/share/.env:ro   # the user's own details (share/.env), read-only inside the container
   say "Starting the agent..."
   if [ "$OS" = Linux ]; then
     # Linux: share the host network, so the container reaches Chromium's private port on 127.0.0.1 and the dashboard stays on 127.0.0.1 only
-    # shellcheck disable=SC2086
-    "$ENGINE" run -d --name "$CONTAINER" --restart unless-stopped --stop-timeout 60 --network host $envfile \
+    "$ENGINE" run -d --name "$CONTAINER" --restart unless-stopped --stop-timeout 60 --network host "$@" \
       -e WEB_HOST=127.0.0.1 -e WEB_PORT="$DASH_PORT" -e DASHBOARD_HOST_PORT="$DASH_PORT" \
       -e NA_BROWSER__REMOTE_URL="http://127.0.0.1:$CDP_PORT" -e NA_LLM__OLLAMA__BASE_URL="${OLLAMA_URL:-http://127.0.0.1:11434}" \
       -v "$CONFIG_VOLUME":/app/config -v "$DATA_VOLUME":/data "$IMAGE" >/dev/null || die "the agent container could not be started"
   else
-    # shellcheck disable=SC2086
-    "$ENGINE" run -d --name "$CONTAINER" --restart unless-stopped --stop-timeout 60 $envfile \
+    "$ENGINE" run -d --name "$CONTAINER" --restart unless-stopped --stop-timeout 60 "$@" \
       -p "127.0.0.1:$DASH_PORT:8000" --add-host host.docker.internal:host-gateway \
       -e DASHBOARD_HOST_PORT="$DASH_PORT" -e NA_BROWSER__REMOTE_URL="http://host.docker.internal:$CDP_PORT" \
       -v "$CONFIG_VOLUME":/app/config -v "$DATA_VOLUME":/data "$IMAGE" >/dev/null || die "the agent container could not be started"

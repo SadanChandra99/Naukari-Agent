@@ -33,6 +33,7 @@ services:
     volumes:
       - agent-config:/app/config              # config.yaml, users (profile folders), resumes
       - agent-data:/data                      # database, saved sessions, logs, proof screenshots
+      - ./share:/app/share:ro                 # share/.env (copied from share/.env.example): your company-site account details and AI keys, read-only
     ports:
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_HOST_PORT:-8742}:8000"   # web UI + API (use DASHBOARD_BIND=0.0.0.0 to open it to your network)
     shm_size: "1gb"                           # Chromium needs more than the 64 MB default

@@ -46,7 +46,7 @@ Nothing is installed system-wide; delete the folder to remove everything. If you
 The app starts **empty**: no config file and no users.
 1. **Settings** (optional): AI model and time zone.
 2. **Add user**: upload your CV (PDF/DOCX); the agent builds your profile and search settings from it. Enter **your own** Naukri (and optionally LinkedIn) email and password, then CTC, notice period and locations.
-3. **Run** (or Dashboard, **Start**): it applies for real. Watch the **Live activity** and **Applied jobs** on the Dashboard, and the Chromium window on your desktop.
+3. **Run** (or Dashboard, **Start**): it applies for real. Watch the **Dashboard**: what the agent is doing right now, why jobs were skipped or failed, and everything that needs you (see docs/UI.md), and the Chromium window on your desktop.
 Everything is stored per user in `config/profiles/<name>/` (logins in a private `.env` there). Nothing personal is global or committed to git.
 
 ### Backend in a container, UI on your computer (`start-container.*`)
@@ -78,6 +78,10 @@ Details, architecture and troubleshooting: **[docs/UI.md](docs/UI.md)**; step by
 The same agent can also apply on **LinkedIn** (Easy Apply, plus "Apply" jobs that open the employer's own site, filled from your profile data).
 It is read-only on your LinkedIn profile, asks you in **Needs your input** instead of guessing, and is switched on per user (Edit user ->
 LinkedIn). **Read the risk note first** (automation can get a LinkedIn account restricted): [docs/LINKEDIN.md](docs/LINKEDIN.md).
+
+## Company-site accounts, Gmail codes and the AI choice
+Optional, per user: the email / password to use on company career sites, and a mailbox the agent can read verification links and codes from ([docs/GMAIL.md](docs/GMAIL.md)).
+Fill in `share/.env` (copy `share/.env.example`) or use Edit user -> Company sites. The AI (Claude CLI with a 250-calls-a-day default budget, Ollama, OpenAI, Anthropic, Gemini, Groq, or none = rules only) is chosen on the Settings page: [docs/AGENT_APPLY.md](docs/AGENT_APPLY.md).
 
 ## Manual setup with your own Python (advanced; the one-click start above does all this for you)
 
@@ -251,7 +255,8 @@ step drains that queue within `max_applications_per_run` / `max_applications_per
 
 - Python 3.11+, fully async. One browser job at a time (a lock serialises runs, also across profiles).
 - Experience, CTC and salary are in **years** and **LPA** (lakhs per annum).
-- "Apply on company site" jobs are recorded as `external` and never auto-applied.
+- "Apply on company site" jobs are filled by the built-in form filler and, when that gets stuck, by an optional AI agent (`search.external_mode`,
+  default `hybrid`; see [docs/AGENT_APPLY.md](docs/AGENT_APPLY.md)). Set it to `rules` for no AI calls on company sites.
 - A job whose salary is not disclosed is **not** rejected by the salary filter.
 - Naukri selectors are best-effort and **will drift**. Expect to tune `app/naukri/selectors.py` (or
   `config/selectors.override.yaml`) after your first headed run.

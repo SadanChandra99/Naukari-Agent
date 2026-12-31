@@ -132,8 +132,9 @@ PART 3  -  SET UP YOUR PROFILE (once, ~5 minutes, in the page that opened)
   3. Upload your CV (PDF or Word). Check the details it filled in.
   4. Enter your Naukri email and password.
   5. LinkedIn: enter its email and password, or switch LinkedIn off.
-  6. Set your current salary (CTC), expected salary, notice period, the cities you want, and companies you want to skip.
-  7. Click Review > Start applying.
+  6. "Company sites" (optional): see "FILL IN YOUR DETAILS" below. You can skip this step and do it later.
+  7. Set your current salary (CTC), expected salary, notice period, the cities you want, and companies you want to skip.
+  8. Click Review > Start applying.
   Your passwords stay on YOUR computer. You can change CTC, companies and everything else at any time, even while it is running:
   open the user and click Edit; the agent uses the new values from the next job.
 
@@ -144,6 +145,35 @@ PART 3  -  SET UP YOUR PROFILE (once, ~5 minutes, in the page that opened)
     - If a job asks a question the agent cannot answer truthfully, it goes to "Questions" for you to answer.
     - If the browser has a problem, the agent stops everything, cleans the browser and starts again by itself.
 
+
+---------------------------------------------------------------------
+FILL IN YOUR DETAILS  (optional: company career sites, Gmail codes, AI choice)
+---------------------------------------------------------------------
+  Many company websites make you create an account, and then email you a link or a code. The agent can do all of that for you.
+  It needs a few details from you. Pick ONE of these two ways:
+
+  A) In the page (easiest): Edit your user > step "Company sites".
+       - "Email for company-site accounts": the email to use on those sites (empty = your profile email).
+       - "Password for NEW accounts": leave EMPTY. The agent then makes a strong, different password for every site and saves it privately.
+       - Gmail: click "Connect Gmail" and sign in to Gmail in the window that opens (you type your own password there; we never see or store it).
+         Then click "Test Gmail". It shows only the subject and sender of your newest email, so you know it works.
+         If it later says "Session expired", click "Connect Gmail again".
+       - Click "Save these details".
+
+  B) With a file: in this folder, copy ".env.example" and name the copy ".env" (a dot, then env). Open it in Notepad / TextEdit, fill in
+     only what you want (every line has a note), save it, and start the agent again by double-clicking "Naukri-Agent" from THIS folder.
+     Keep .env private: it can hold passwords. Never send it to anyone.
+     Two example lines:
+        SITE_ACCOUNT_EMAIL=you@example.com
+        SITE_CAREERS_ACME_COM_PASSWORD=your-password-on-that-site     (an account you ALREADY have on careers.acme.com)
+     If the same setting is in several places the first one wins: the agent's own user page, then this .env file, then the built-in default.
+
+  What it does with your email: it only READS the confirmation email a company site just sent you (the link or the 6-digit code), and only mail
+  that arrived after it asked for it. It never sends, deletes or moves an email, and it never needs your Gmail password.
+  If your Gmail is not connected, or no email arrives, the job is marked "needs your attention" and you get the job link: nothing is guessed.
+
+  The AI (Settings page): "Claude" uses your own Claude Code with no key, up to 250 calls a day (you can change the number in Settings).
+  When the daily number is used up, or no AI is chosen, the agent keeps applying with its built-in rules.
 
 ---------------------------------------------------------------------
 PART 4  -  EVERY DAY AFTER THE FIRST TIME

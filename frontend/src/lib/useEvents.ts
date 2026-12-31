@@ -23,7 +23,7 @@ export function useEvents(profile?: string, max = 300): { events: AgentEvent[]; 
         last.current = Math.max(last.current, ev.id)
         setEvents((prev) => [...prev, ev].slice(-max))
       }
-      for (const t of ['log', 'run', 'apply', 'evaluated', 'qa', 'update', 'error', 'challenge', 'challenge_solved']) es.addEventListener(t, handle as EventListener)
+      for (const t of ['log', 'run', 'apply', 'evaluated', 'qa', 'update', 'error', 'challenge', 'challenge_solved', 'activity', 'agent', 'job', 'browser', 'auto']) es.addEventListener(t, handle as EventListener)
     }
     open()
     return () => { stopped = true; window.clearTimeout(timer); es?.close() }

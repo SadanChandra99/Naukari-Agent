@@ -20,6 +20,7 @@ from app.linkedin.external_handoff import ExternalHandoff
 from app.linkedin.job_search import LinkedInSearcher, li_search_terms
 from app.linkedin.session import LinkedInSession, dump_debug, li_goto, set_debug_dir
 from app.naukri.browser import set_stage
+from app.runtime.activity import TRACKER
 from app.naukri.external_apply import ExternalApplier
 from app.naukri.job_apply import ApplyResult
 from app.notify import Notifier
@@ -60,7 +61,8 @@ class LinkedInRunner:
 
     async def _evaluate(self, page, profile: ProfileCfg, data: ProfileData, base: SearchCfg, cfg: SearchCfg, new: list[JobPosting]) -> dict[str, int]:
         out = dict(queued=0, skipped=0)
-        for job in new:
+        for i, job in enumerate(new, 1):
+            TRACKER.set("evaluating", f"{job.title} at {job.company}", job=job, step=f"{i}/{len(new)}")
             profile, data, base = self.s.live(profile, data)  # latest saved preferences for every job
             cfg = li_cfg(base, data)
             try:
@@ -176,7 +178,8 @@ class LinkedInRunner:
             return 0, f"linkedin apply: daily limit reached ({cfg.li_max_applications_per_day})"
         queue = self.repo.queued_jobs(profile.name, min(budget, UNLIMITED), "linkedin")
         ext = ExternalApplier(self.s.browser, self.qa, self.notifier, self.s.browser.headless)
-        ext.configure(cfg.li_create_accounts, cfg.external_max_attempts, cfg.external_max_steps, profile.folder or f"config/profiles/{profile.name}")
+        ext.configure(cfg.li_create_accounts, cfg.external_max_attempts, cfg.external_max_steps, profile.folder or f"config/profiles/{profile.name}",
+                      cfg.external_mode, self.s.agent_apply)
         proof = Path(self.s.storage.data_dir) / "proof" / profile.name  # a screenshot of every confirmation page
         easy, handoff = EasyApplier(self.s.browser, self.qa, ext, proof_dir=proof), ExternalHandoff(self.s.browser, ext, cfg.li_skip_sites, proof)
         applied, lines, page = 0, [], session.page
@@ -192,6 +195,8 @@ class LinkedInRunner:
                     cfg.li_max_applications_per_day and self.repo.count_applied_today(profile.name, "linkedin") >= cfg.li_max_applications_per_day):
                 lines.append("[stopped] a lower application limit was saved during this run")
                 break
+            TRACKER.set("applying", f"{job.title} at {job.company}" + (" (company site)" if job.apply_type != "easy_apply" else " (Easy Apply)"),
+                        job=job, step=f"{queue.index(row) + 1}/{len(queue)}")
             set_stage("linkedin:apply")
             try:
                 engine = easy if job.apply_type == "easy_apply" else handoff
@@ -222,8 +227,10 @@ class LinkedInRunner:
             if applied >= budget:
                 break
             lo, hi = (cfg.delay_between_applications_seconds + [60, 60])[:2]
+            TRACKER.set("applying", "Pausing briefly before the next job (like a person would)", step=f"{queue.index(row) + 1}/{len(queue)}")
             await asyncio.sleep(random.uniform(lo, max(lo, hi)))
         if applied:
+            TRACKER.set("verifying_applied", "Checking LinkedIn's Job tracker")
             lines.append(await self._reconcile_with_tracker(page, profile.name, [j for j in self.repo.applied_today_ids(profile.name, "linkedin")]))
         if lines:
             await self.notifier.notify("apply_summary", f"{profile.name} on LinkedIn: {applied} applied", "\n".join(lines))

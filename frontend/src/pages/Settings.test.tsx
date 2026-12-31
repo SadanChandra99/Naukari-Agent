@@ -34,17 +34,43 @@ describe('Settings', () => {
   })
 
   it('Claude CLI: shows today\'s usage and saves a new daily limit', async () => {
-    const claude = { mode: 'local' as const, path: '/usr/local/bin/claude', used_today: 12, daily_limit: 200, bridge_token_set: false }
-    const cur = { ...base, claude_cli: claude, values: { ...base.values, 'llm.provider': 'claude_cli', 'llm.claude_cli.daily_limit': 200, 'llm.claude_cli.max_parallel': 2,
+    const claude = { mode: 'local' as const, path: '/usr/local/bin/claude', used_today: 143, daily_limit: 250, bridge_token_set: false,
+                     agent_used_today: 40, agent_limit: 150, resets_at: '2030-01-02T00:00' }
+    const cur = { ...base, claude_cli: claude, values: { ...base.values, 'llm.provider': 'claude_cli', 'llm.claude_cli.daily_limit': 250, 'llm.claude_cli.agent_share': 60, 'llm.claude_cli.max_parallel': 2,
                   'llm.claude_cli.command': 'claude', 'llm.claude_cli.model': '', 'llm.claude_cli.bridge_url': '' }, secrets: { ...base.secrets, CLAUDE_BRIDGE_TOKEN: false } }
     vi.spyOn(api, 'settings').mockResolvedValue(cur)
     const save = vi.spyOn(api, 'saveSettings').mockResolvedValue(cur)
     setup()
-    expect(await screen.findByText(/used today/i)).toHaveTextContent('Used today: 12 of 200')
+    expect(await screen.findByText(/claude calls today/i)).toHaveTextContent('Claude calls today: 143 / 250')
+    expect(screen.getByText(/claude calls today/i)).toHaveTextContent('used 40 of its 150')
     const box = screen.getByLabelText(/daily limit/i)
     await userEvent.clear(box)
     await userEvent.type(box, '50')
     await userEvent.click(screen.getByRole('button', { name: /save settings/i }))
     expect(save).toHaveBeenCalledWith({ 'llm.claude_cli.daily_limit': 50 }, {})
+  })
+
+  it('lists OpenAI and Anthropic, warns that hosted AIs get CV text, and saves the agent share', async () => {
+    const cur = { ...base, values: { ...base.values, 'llm.provider': 'openai', 'llm.openai.model': 'gpt-4o-mini' } }
+    vi.spyOn(api, 'settings').mockResolvedValue(cur)
+    const save = vi.spyOn(api, 'saveSettings').mockResolvedValue(cur)
+    setup()
+    const sel = await screen.findByLabelText(/^provider/i)
+    expect(sel).toHaveTextContent(/OpenAI \(needs an API key\)/)
+    expect(sel).toHaveTextContent(/Anthropic API/)
+    expect(screen.getByText(/CV and job text are sent to this hosted AI/i)).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText(/openai api key/i), 'sk-1')
+    await userEvent.click(screen.getByRole('button', { name: /save settings/i }))
+    expect(save).toHaveBeenCalledWith({}, { OPENAI_API_KEY: 'sk-1' })
+  })
+
+  it('Test AI shows how many Claude calls are used afterwards', async () => {
+    const claude = { mode: 'local' as const, path: '/x', used_today: 7, daily_limit: 250, bridge_token_set: false }
+    const cur = { ...base, claude_cli: claude, values: { ...base.values, 'llm.provider': 'claude_cli', 'llm.claude_cli.daily_limit': 250, 'llm.claude_cli.max_parallel': 2 } }
+    vi.spyOn(api, 'settings').mockResolvedValue(cur)
+    vi.spyOn(api, 'testLlm').mockResolvedValue({ ok: true, provider: 'claude_cli', reply: 'OK', claude_cli: claude })
+    setup()
+    await userEvent.click(await screen.findByRole('button', { name: /test the saved ai settings/i }))
+    expect(await screen.findByText(/Claude calls today: 7 \/ 250/)).toBeInTheDocument()
   })
 })

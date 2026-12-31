@@ -3,11 +3,12 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { validateParams } from '../lib/validate'
 import PreferencesFields from '../components/PreferencesFields'
+import CompanySites from '../components/CompanySites'
 import { Toggle, useToast } from '../components/ui'
 import type { CvPreview, FieldSchema, Values } from '../lib/types'
 
-const STEPS_NEW = ['Resume', 'Naukri login', 'LinkedIn', 'Preferences', 'Review'] as const
-const STEPS_EDIT = ['Naukri login', 'LinkedIn', 'Preferences', 'Review'] as const
+const STEPS_NEW = ['Resume', 'Naukri login', 'LinkedIn', 'Company sites', 'Preferences', 'Review'] as const
+const STEPS_EDIT = ['Naukri login', 'LinkedIn', 'Company sites', 'Preferences', 'Review'] as const
 
 export default function ProfileForm() {
   const { name: editing } = useParams()
@@ -170,6 +171,8 @@ export default function ProfileForm() {
           <p className="help">Stored only in this user's private folder on this computer; never shown again. If LinkedIn asks for a security check, the run pauses and asks you to finish it in the browser window.</p>
         </section>
       )}
+
+      {current === 'Company sites' && <CompanySites name={name} />}
 
       {current === 'Preferences' && <PreferencesFields schema={schema} values={values} errors={errors} onChange={set} onReset={reset} />}
 

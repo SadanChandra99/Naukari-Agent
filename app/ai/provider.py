@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -18,8 +20,25 @@ from app.util import retry_async
 log = logging.getLogger(__name__)
 
 
+# Who is asking: "agent" = the company-site AI agent. The Claude budget keeps a share back for everything else (matching, screening answers).
+LLM_PURPOSE: contextvars.ContextVar[str] = contextvars.ContextVar("llm_purpose", default="")
+
+
+@contextlib.contextmanager
+def purpose(name: str):  # noqa: ANN201
+    tok = LLM_PURPOSE.set(name)
+    try:
+        yield
+    finally:
+        LLM_PURPOSE.reset(tok)
+
+
 class LLMProvider(ABC):
     name = "base"
+
+    def usable(self, purpose: str = "") -> str:
+        """'' if a call can go out now, else a short reason (budget spent, CLI missing, ...)."""
+        return ""
 
     @abstractmethod
     async def complete(self, system: str, prompt: str, *, json_mode: bool = False,
@@ -34,6 +53,9 @@ class NullProvider(LLMProvider):
     """'No-LLM' mode: the agent falls back to rules only."""
 
     name = "none"
+
+    def usable(self, purpose: str = "") -> str:
+        return "no AI is selected (rules only)"
 
     async def complete(self, *a: Any, **k: Any) -> str:
         raise LLMUnavailable("no LLM provider configured (rule-based mode)")
@@ -62,6 +84,14 @@ class FallbackProvider(LLMProvider):
                 errors.append(f"{p.name}: {type(e).__name__}: {e}")
                 log.warning("LLM provider %s failed, trying next", p.name)
         raise LLMUnavailable("all LLM providers failed: " + " | ".join(errors))
+
+    def usable(self, purpose: str = "") -> str:
+        reasons = []
+        for p in self.providers:
+            if not (why := p.usable(purpose)):
+                return ""
+            reasons.append(f"{p.name}: {why}")
+        return "; ".join(reasons) or "no AI provider"
 
     async def aclose(self) -> None:
         for p in self.providers:
@@ -114,7 +144,7 @@ def build_provider(cfg: LLMCfg, env: Mapping[str, str] | None = None, *, data_di
             continue
         pc = getattr(cfg, n)
         key = env.get(pc.api_key_env, "") if pc.api_key_env else ""
-        if pc.api_key_env and not key and n in ("groq", "gemini"):
+        if pc.api_key_env and not key and n in ("groq", "gemini", "openai", "anthropic"):
             log.warning("LLM provider '%s' skipped: env var %s not set", n, pc.api_key_env)
             continue
         if n == "ollama":
@@ -123,6 +153,11 @@ def build_provider(cfg: LLMCfg, env: Mapping[str, str] | None = None, *, data_di
             providers.append(GroqProvider(pc.base_url, key, pc.model))
         elif n == "gemini":
             providers.append(GeminiProvider(pc.base_url, key, pc.model))
+        elif n == "openai":
+            providers.append(OpenAICompatProvider(pc.base_url, key, pc.model, name="openai"))
+        elif n == "anthropic":
+            from app.ai.anthropic import AnthropicProvider
+            providers.append(AnthropicProvider(pc.base_url, key, pc.model))
         elif n == "openai_compat":
             providers.append(OpenAICompatProvider(pc.base_url, key, pc.model))
     if not providers:

@@ -333,3 +333,30 @@ def test_the_windows_launcher_never_calls_the_engine_directly() -> None:
     text = (SCRIPT.parent / "naukri-agent.ps1").read_text()
     assert "function Native" in text
     assert not re.findall(r"&\s+(\$script:Engine|\$e\s|podman|docker)", text), "call the engine through Native, never with a bare &"
+
+
+def test_the_users_env_file_is_mounted_read_only_only_when_it_exists(box) -> None:
+    r = box.run("start")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "/app/share/.env" not in box.calls()  # nothing filled in: no mount (and never an empty directory made by the engine)
+    box.run("stop")
+    home = box.home / ".naukri-agent"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".env").write_text("SITE_ACCOUNT_EMAIL=me@example.org\n")
+    r = box.run("start")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"-v {home}/.env:/app/share/.env:ro" in box.calls()
+    assert "--env-file" not in box.calls()  # a mounted file, not environment variables: the per-user file must still beat it
+
+
+def test_a_dot_env_next_to_the_script_is_copied_private_into_the_launchers_folder(box) -> None:
+    folder = box.tmp / "sharefolder"
+    folder.mkdir()
+    script = folder / "naukri-agent.sh"
+    script.write_text(SCRIPT.read_text())
+    (folder / ".env").write_text("SITE_ACCOUNT_EMAIL=me@example.org\nSITE_ACCOUNT_PASSWORD=pw\n")
+    r = box.run("start", script=script)
+    assert r.returncode == 0, r.stdout + r.stderr
+    kept = box.home / ".naukri-agent" / ".env"
+    assert kept.read_text() == (folder / ".env").read_text() and (kept.stat().st_mode & 0o777) == 0o600
+    assert f"-v {kept}:/app/share/.env:ro" in box.calls()

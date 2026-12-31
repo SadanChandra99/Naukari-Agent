@@ -112,5 +112,23 @@ CREATE TABLE IF NOT EXISTS pending_questions (
     UNIQUE(profile, job_id, cache_key)
 );
 CREATE INDEX IF NOT EXISTS idx_pending_status ON pending_questions(profile, status);
+"""),    (3, """
+ALTER TABLE jobs ADD COLUMN reason_code TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_jobs_reason ON jobs(profile, status, reason_code);
+CREATE TABLE IF NOT EXISTS activity (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile     TEXT NOT NULL,
+    platform    TEXT NOT NULL DEFAULT '',
+    ts          REAL NOT NULL,
+    type        TEXT NOT NULL,
+    level       TEXT NOT NULL DEFAULT 'INFO',
+    message     TEXT NOT NULL,
+    job_id      TEXT,
+    reason_code TEXT,
+    data_json   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_activity_profile ON activity(profile, id);
+CREATE INDEX IF NOT EXISTS idx_activity_job ON activity(profile, job_id);
 """),
 ]
