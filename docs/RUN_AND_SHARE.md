@@ -11,11 +11,12 @@ This is the one place that answers: **how do I run it on my own computer, how do
 4. [Way C: run the published image (what other people do)](#4-way-c-run-the-published-image-what-other-people-do)
 5. [After you change the code: redeploy](#5-after-you-change-the-code-redeploy)
 6. [Build and publish a new image](#6-build-and-publish-a-new-image)
-7. [Share it with other people](#7-share-it-with-other-people)
-8. [Where your data lives, and how to reset it](#8-where-your-data-lives-and-how-to-reset-it)
-9. [The optional Claude CLI (AI without an API key)](#9-the-optional-claude-cli-ai-without-an-api-key)
-10. [Cheat sheet](#10-cheat-sheet)
-11. [When something goes wrong](#11-when-something-goes-wrong)
+7. [How other people get your latest changes (the whole journey)](#7-how-other-people-get-your-latest-changes-the-whole-journey)
+8. [Share it with other people](#8-share-it-with-other-people)
+9. [Where your data lives, and how to reset it](#9-where-your-data-lives-and-how-to-reset-it)
+10. [The optional Claude CLI (AI without an API key)](#10-the-optional-claude-cli-ai-without-an-api-key)
+11. [Cheat sheet](#11-cheat-sheet)
+12. [When something goes wrong](#12-when-something-goes-wrong)
 
 ---
 
@@ -57,7 +58,7 @@ Nothing has to be installed first. The first start downloads a private Python, t
 
 ### 2.2 First use (in the browser)
 
-1. **Settings** (optional): choose the AI model and your time zone. For the AI choices see [section 9](#9-the-optional-claude-cli-ai-without-an-api-key) and `docs/UI.md`.
+1. **Settings** (optional): choose the AI model and your time zone. For the AI choices see [section 10](#10-the-optional-claude-cli-ai-without-an-api-key) and `docs/UI.md`.
 2. **Add user**: upload the CV (PDF or DOCX). The agent builds the profile and the search settings from it.
 3. Enter **your own** Naukri email and password, and optionally LinkedIn.
 4. Set current CTC, expected CTC, notice period, cities, companies to avoid. You can change all of these later, even while it is running; the agent picks the new values up before the next job.
@@ -231,7 +232,7 @@ On any computer that runs the published image:
 ```bash
 naukri-agent update
 ```
-It pulls the newest image, keeps all data, replaces the launcher and starts again. A plain double-click start does **not** pull a newer image by itself, so people need to run the update command (or the one-line command from their README) to get a new version.
+It pulls the newest image, keeps all data, replaces the launcher and starts again. A plain double-click start does **not** pull a newer image by itself, so people need to run the update command to get a new version.
 
 ### 5.4 Check what you are running
 
@@ -302,9 +303,129 @@ To also move `:latest`, run the same `podman manifest push` with `docker://$IMG:
 
 ---
 
-## 7. Share it with other people
+## 7. How other people get your latest changes (the whole journey)
 
-### 7.1 What to send
+**The most important rule:** other people can only ever get what is **on Docker Hub**. A change that exists only on your computer, even one that is built into your local `naukri-agent:local` image, is invisible to them. A change reaches them in three steps: **you publish it, you tell them, they update.**
+
+### 7.1 The journey at a glance
+
+```
+you change code on your computer
+        |  (test it: section 5.1)
+        v
+git commit + git push            ->  your branch is on GitHub
+        v
+open a pull request, ci is green, merge to main
+        v
+GitHub builds the image (docker-publish, 2-3 minutes)
+        v
+Docker Hub has the new  :latest   (the "Last pushed" time on the tags page changes)
+        v
+YOU TELL THEM  (nothing tells them automatically)
+        v
+they run  naukri-agent update     ->  new image pulled, container replaced, their data kept
+        v
+they refresh the dashboard tab    ->  they see the new version
+```
+
+### 7.2 What you do after a code change, step by step
+
+1. **Test it on your own computer first** (section 5.1): rebuild, restart, try the change in the dashboard.
+2. **Run the checks** (section 2.5): ruff, pytest, `npx tsc --noEmit`, `npx vitest run`. The `ci` check on GitHub runs the same ones.
+3. **Commit and push your branch**
+   ```bash
+   git add -A
+   git commit -m "A short sentence that says what changed"
+   git push
+   ```
+4. **Open the pull request** from `https://github.com/SadanChandra99/Naukari-Agent/compare/main...<your-branch>?expand=1`, wait for the `ci` check to turn green, and **merge** it into `main`.
+5. **Watch the build.** On GitHub open the **Actions** tab and the `docker-publish` run for the merge. It takes about 2 to 3 minutes and must turn green.
+6. **Check Docker Hub.** Open `https://hub.docker.com/r/sadanchandra99/naukri-agent/tags`. The `latest` tag must show a "last pushed" time of a few minutes ago, and both `amd64` and `arm64`.
+7. **Try it as a user would** (this proves what others will get):
+   ```bash
+   podman pull docker.io/sadanchandra99/naukri-agent:latest
+   podman run --rm docker.io/sadanchandra99/naukri-agent:latest host-launcher | sh
+   ```
+8. **Optional: give the release a number** so people can say "I am on 1.2.0":
+   ```bash
+   # first edit __version__ in app/__init__.py to "1.2.0", commit and merge it, then:
+   git checkout main && git pull
+   git tag v1.2.0
+   git push origin v1.2.0
+   ```
+   The `__version__` in `app/__init__.py` is what the API reports at `/api/v1/version`. It is `1.0.0` today and **is not bumped automatically**, so change it when you tag a release or it will always say 1.0.0.
+9. **Tell the people you share with** (7.3).
+
+### 7.3 How do they know there is a new version?
+
+**They don't find out by themselves.** There is no automatic notification: the app does not check for updates, and Docker Hub does not message anyone. The only way is that you tell them. Send a short message, for example:
+
+> New version of the Naukri Agent is ready (1.2.0). To get it, open Terminal (Mac) or PowerShell (Windows) and run:  `naukri-agent update`
+> Then refresh the dashboard page. Your users, CVs, logins and results are kept.
+> What is new: (two or three lines, for example: "the Dashboard now shows why a job was skipped, and what needs you").
+
+Ways to make this easier:
+- **Keep a few lines of release notes** for every version (a message, or a GitHub Release on the tag). People update more willingly when they know what they get.
+- **Use numbered tags** (7.2, step 8), so the message can name a version and people can check which one they have.
+- **If you want an automatic "a new version is available" notice** inside the dashboard, that is not built yet; say so and it can be added.
+
+### 7.4 How the update reaches their computer
+
+What they run depends on how they started it:
+
+| How they run it | The command that gets the latest image |
+|---|---|
+| They ran the launcher once, so `naukri-agent` exists (Mac, Linux, Windows) | `naukri-agent update` |
+| They only have the share folder on a Mac | in Terminal, in that folder: `sh Naukri-Agent.command update` |
+| They only have the share folder on Windows | in PowerShell, in that folder: `.\Naukri-Agent.bat update` |
+| They started with the one-line command | the first run installed the `naukri-agent` command, so: `naukri-agent update`. (Running the one-line command again does **not** fetch a newer image: the engine reuses the copy it already has.) |
+| They run it natively from the source code (Way A) | `git pull`, then start it again |
+
+**A plain double-click start does not pull a newer image.** The launcher downloads the image only when there is none on the computer yet. Without the update command they keep running the old version, even after you published.
+
+**What `update` does, in order**
+1. Pulls `:latest` (or the tag they use) from Docker Hub.
+2. Replaces the saved launcher with the newest one from that image.
+3. Stops the old copy cleanly: the runs first, then the agent's Chromium, then the container.
+4. Starts a **new container from the new image**, with the **same data volumes**, and opens the dashboard.
+
+**What stays and what changes**
+- **Kept:** users, CVs, logins, preferences, the job history, saved AI settings and the browser's Naukri and LinkedIn sign-ins. These live in volumes and in `~/.naukri-agent/chromium-profile`, not in the image.
+- **Upgraded automatically:** the database. New versions add tables or columns at the first start (the same way the reason codes were added), so nobody needs to do anything.
+- **Changed:** the code and the dashboard. The browser tab must be refreshed once; a normal refresh is enough because the dashboard page is sent with `no-cache`.
+- **Do not go back to an older image** after a newer one has already upgraded the database. That has not been tested and may not work. To stay on a version on purpose, use its numbered tag from the start: `NAUKRI_IMAGE=docker.io/sadanchandra99/naukri-agent:1.2.0`.
+
+### 7.5 How they check they really have the new version
+
+- **Easiest:** the new thing they were told about is visible in the dashboard.
+- **By the image date:** compare when their image was created with the "last pushed" time on the Docker Hub tags page.
+  ```bash
+  podman image inspect docker.io/sadanchandra99/naukri-agent:latest --format "{{.Created}}"
+  ```
+- **By the fingerprint:** it must match the one on Docker Hub.
+  ```bash
+  podman images --digests docker.io/sadanchandra99/naukri-agent
+  ```
+- **By the version number:** if you bumped `__version__` and tagged the release, the version is reported at `/api/v1/version`.
+- **Which image is running right now:** `podman ps --format "{{.Names}} {{.Image}} {{.Status}}"`.
+
+### 7.6 Quick answers
+
+| Question | Answer |
+|---|---|
+| I changed code on my computer. Can others see it? | No, not until it is pushed, merged, built by GitHub and on Docker Hub. |
+| I merged. How long until it is on Docker Hub? | About 2 to 3 minutes, when the `docker-publish` run is green. |
+| Do they get it by themselves after I publish? | No. You tell them, and they run `naukri-agent update`. |
+| Will they lose their users and logins? | No. The data lives in their volumes and is kept. |
+| I only want some people to get it first | Publish a branch image and give them its tag: `NAUKRI_IMAGE=docker.io/sadanchandra99/naukri-agent:<branch-name>`. Everyone else stays on `:latest`. |
+| I published something broken | Fix it and merge again, or (as a quick fix) tell people to use the last good numbered tag. Re-tagging an old image as `:latest` on Docker Hub is possible but I have not set that up here. |
+| They get "unauthorized" or "manifest unknown" | The Docker Hub repository must be public and the tag must exist (section 12). |
+
+---
+
+## 8. Share it with other people
+
+### 8.1 What to send
 
 Send **only** the `share/` folder, as a zip file. They do **not** get the source code, your logins or your data.
 
@@ -319,7 +440,7 @@ Send **only** the `share/` folder, as a zip file. They do **not** get the source
 
 The files `docker-compose.yml`, `start-chromium.command` and `start-chromium.bat` in `share/` belong to older ways of running it and are **not** needed. You can leave them out of the zip.
 
-### 7.2 Before you send it: the checklist
+### 8.2 Before you send it: the checklist
 
 1. The image is published and public (section 6, and "public" on Docker Hub).
 2. `:latest` exists (the code was merged to `main` and the workflow was green). If you share before merging, tell them the branch tag instead.
@@ -330,7 +451,7 @@ The files `docker-compose.yml`, `start-chromium.command` and `start-chromium.bat
    ```
 4. You have tested the published image yourself on your computer (section 4) and, ideally, once on a Windows computer.
 
-### 7.3 Make the zip
+### 8.3 Make the zip
 
 On a Mac (keeps the "can be run" flag on the `.command` files, which a Windows zip tool would lose):
 ```bash
@@ -340,7 +461,7 @@ zip -r Naukri-Agent-share.zip share -x "share/docker-compose.yml" "share/start-c
 ```
 Send `Naukri-Agent-share.zip` by a file-sharing link. Some email systems strip the executable flag; if a Mac user gets "permission denied", tell them to run `chmod +x Naukri-Agent.command Stop-Naukri-Agent.command` once in Terminal.
 
-### 7.4 What the other person does
+### 8.4 What the other person does
 
 They only follow `share/README.txt`:
 1. Install **Docker Desktop** or **Podman** once (the README gives the exact commands for each system, and what to do if they already have one or both).
@@ -349,13 +470,13 @@ They only follow `share/README.txt`:
 
 The only thing they type, if they ever need to, is the one-line command in `share/README.txt`.
 
-### 7.5 Updating the people you shared with
+### 8.5 Updating the people you shared with
 
-- **You do nothing to their copy.** After you publish a new image they run `naukri-agent update` in a terminal, or re-run the one-line command from their README. Their data is kept.
-- **Tell them what changed** and which version. If you publish numbered versions (6.1, step 5) they can also pin one: `NAUKRI_IMAGE=docker.io/sadanchandra99/naukri-agent:1.2.0`.
+- **You do nothing to their copy, but you do have to tell them** (section 7 explains how updates reach them). After you publish a new image they run `naukri-agent update` in a terminal. Their data is kept.
+- **Tell them what changed** and which version. If you publish numbered versions (6.1, step 5, or 7.2, step 8) they can also pin one: `NAUKRI_IMAGE=docker.io/sadanchandra99/naukri-agent:1.2.0`.
 - **You never touch their data.** Everything is stored on their own computer in their own Docker or Podman volumes.
 
-### 7.6 Things to know before sharing
+### 8.6 Things to know before sharing
 
 - **The code is readable.** The image contains the Python source of the backend. If that matters, say so before you share; compiling it is possible but is not done.
 - **Their data stays on their computer.** CVs, logins and results are stored in their own volumes. Nothing is sent to you.
@@ -365,7 +486,7 @@ The only thing they type, if they ever need to, is the one-line command in `shar
 
 ---
 
-## 8. Where your data lives, and how to reset it
+## 9. Where your data lives, and how to reset it
 
 | How you run it | Where the data is |
 |---|---|
@@ -388,7 +509,7 @@ Keep `~/.naukri-agent/chromium` if you do not want to download Chromium again.
 
 ---
 
-## 9. The optional Claude CLI (AI without an API key)
+## 10. The optional Claude CLI (AI without an API key)
 
 If you have the `claude` command (Claude Code) installed and signed in, the agent can use it for matching, screening answers and company-site forms. In **Settings** choose the provider **Claude (uses your own Claude CLI, no API key)**. The daily call limit defaults to **250** and can be changed in the same place.
 
@@ -404,7 +525,7 @@ For people you share with, the bridge needs Python on their computer, so tell th
 
 ---
 
-## 10. Cheat sheet
+## 11. Cheat sheet
 
 | I want to... | Command |
 |---|---|
@@ -419,11 +540,11 @@ For people you share with, the bridge needs Python on their computer, so tell th
 | publish a numbered version | `git tag v1.2.0 && git push origin v1.2.0` |
 | refresh the `share/` files | `python scripts/make_share.py` |
 | see the log | `podman logs -f naukri-agent` |
-| wipe everything | section 8 |
+| wipe everything | section 9 |
 
 ---
 
-## 11. When something goes wrong
+## 12. When something goes wrong
 
 | What you see | What to do |
 |---|---|
